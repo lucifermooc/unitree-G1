@@ -22,6 +22,7 @@
 
 namespace lightning {
 
+//前向声明 不知道就去查
 namespace loc {
 class Localization;
 struct LocalizationResult;

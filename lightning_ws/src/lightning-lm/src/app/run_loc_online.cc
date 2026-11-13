@@ -61,10 +61,11 @@ int main(int argc, char** argv) {
 
     rclcpp::init(argc, argv);
 
-    LocSystem::Options opt;
-    LocSystem loc(opt);
-
-    if (!loc.Init(FLAGS_config)) {
+    LocSystem::Options opt; // 定义一个 Options 类型的变量opt
+    LocSystem loc(opt); // 实例化一个loc的对象 使用opt来初始化 仿照carto
+    // 传递的yaml配置文件 从最上面的DEFINE_string 这里传入 
+    //可以通过运行时候带参数来覆盖 run_loc_online --config=/path/to/xxx.yaml
+    if (!loc.Init(FLAGS_config)) { 
         LOG(ERROR) << "failed to init loc";
     }
 

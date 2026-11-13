@@ -38,7 +38,7 @@ bool LocSystem::Init(const std::string &yaml_path) {
     imu_topic_ = yaml.GetValue<std::string>("common", "imu_topic");
     cloud_topic_ = yaml.GetValue<std::string>("common", "lidar_topic");
     livox_topic_ = yaml.GetValue<std::string>("common", "livox_lidar_topic");
-
+    // 创建话题订阅
     sensor_subs_ = SubscribeSensors(
         node_, imu_topic_, cloud_topic_, livox_topic_, [this](const IMUPtr &imu) { ProcessIMU(imu); },
         [this](const sensor_msgs::msg::PointCloud2::SharedPtr &cloud) { ProcessLidar(cloud); },

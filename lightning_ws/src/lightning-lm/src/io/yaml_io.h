@@ -25,7 +25,7 @@ bool ReadOptional(const YAML::Node &node, T &value) {
 class YAML_IO {
    public:
     explicit YAML_IO(const std::string &path);
-
+    // explicit 的意思是：这个构造函数只能被显式调用，不允许编译器偷偷用它做隐式类型转换。
     YAML_IO() = default;
     ~YAML_IO() = default;
 
