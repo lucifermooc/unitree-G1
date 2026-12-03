@@ -24,11 +24,16 @@ controller_server:
       stall_timeout: 10.0
       stall_min_progress: 0.25
       stall_detour_reset: 0.3
+      near_stall_timeout: 15.0
+      near_align_start_angle: 0.60
+      near_align_stop_angle: 0.20
+      near_align_lookahead: 0.40
       # 到点（进 goal_checker xy 容差 - 0.05）后由外壳原地转：锁转向、接近目标朝向时按 1.5 rad/s² 减速到 0.35
       final_rotate: true
       final_rotate_min_vel: 0.35
       final_rotate_decel: 1.5
-      final_rotate_xy_margin: 0.05   # 进容差 5 cm 才开始转；转时漂出容差就交回 RPP 再进点
+      final_rotate_xy_margin: 0.05   # 进容差 5 cm 才开始转；转时漂出 xy_tol + exit_margin 才交回重进
+      final_rotate_exit_margin: 0.15
       # 动作衔接：走 / 后退 / 左转 / 右转 之间切换、或停下后再动，先发 0 至少 0.3 s，
       # 且 odom 降到 0.15 m/s、0.3 rad/s 以下（最多等 1.2 s）。阈值同速度桥（vx 0.05、|wz| 0.15）
       settle_time: 0.3

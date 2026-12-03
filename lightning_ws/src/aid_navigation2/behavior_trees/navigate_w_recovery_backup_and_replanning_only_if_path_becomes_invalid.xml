@@ -16,10 +16,19 @@
             <Fallback name="FallbackComputePathToPose">
               <ReactiveSequence name="CheckIfNewPathNeeded">
                 <!-- 2026-10-26 加：路径满 2 s 就重规划。只靠 IsPathValid 时，路径要进 253（避障半径内）才算失效，
-                     规划后才看到 / 移近的障碍离路径 0.43~0.5 m 时路径一直不变（10-25 21:54 S 弯贴南墙）。 -->
-                <Inverter>
-                  <PathExpiringTimer seconds="2" path="{path}"/>
-                </Inverter>
+                     规划后才看到 / 移近的障碍离路径 0.43~0.5 m 时路径一直不变（10-25 21:54 S 弯贴南墙）。
+                     近目标 0.45 m 内暂停 2 s 定时重规划：避免原地转身（4~5 s）中途 setPlannerPath 调用
+                     goal_checker->reset() 清掉 SimpleGoalChecker(stateful: true) 锁住的 xy 状态；
+                     下方 GlobalUpdatedGoal 和 IsPathValid 仍生效，换目标或有障碍堵路仍立即重规划。 -->
+                <Fallback name="SkipPeriodicReplanNearGoal">
+                  <Sequence name="NearGoalCheck">
+                    <GetCurrentPose current_pose="{current_pose}" global_frame="map" robot_base_frame="base_link"/>
+                    <ArePosesNear ref_pose="{current_pose}" target_pose="{goal}" global_frame="map" tolerance="0.45"/>
+                  </Sequence>
+                  <Inverter>
+                    <PathExpiringTimer seconds="2" path="{path}"/>
+                  </Inverter>
+                </Fallback>
                 <Inverter>
                   <GlobalUpdatedGoal/>
                 </Inverter>

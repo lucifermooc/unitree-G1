@@ -76,6 +76,12 @@ protected:
   bool finalRotate(
     const geometry_msgs::msg::PoseStamped & robot, double dist, nav2_core::GoalChecker * goal_checker,
     geometry_msgs::msg::TwistStamped & cmd);
+  // 近目标（NEAR 且未进 final_rotate）带迟滞对正路径方向：避免落入 RPP 45° 无迟滞走↔转绕圈死循环
+  bool nearAlign(
+    const geometry_msgs::msg::PoseStamped & robot, geometry_msgs::msg::TwistStamped & cmd);
+  // 锁转向 + 接近目标角时按 final_rotate_decel 减速到 final_rotate_min_vel 的原地转指令
+  void decelSpinCommand(
+    double err, double stop_tol, int & locked_dir, geometry_msgs::msg::TwistStamped & cmd) const;
   Motion classify(const geometry_msgs::msg::Twist & t) const;
   // 动作衔接：换动作 / 停后再动时先停稳
   void settle(geometry_msgs::msg::TwistStamped & cmd, const geometry_msgs::msg::Twist & velocity);
@@ -87,8 +93,10 @@ protected:
   double remainingLength(const geometry_msgs::msg::PoseStamped & robot) const;
   // 沿路径没有进展超过 stall_timeout 时抛异常
   void checkStall(const geometry_msgs::msg::PoseStamped & robot);
-  // 机器人朝向与"最近点往前 forward_sampling_distance 处"路径方向的夹角（路径坐标系）
-  double headingErrorToPath(const geometry_msgs::msg::PoseStamped & robot);
+  // 近目标阶段卡住 / 绕圈看门狗（跨 NEAR <-> PRIMARY 切换不复位）
+  void checkNearStall(double dist);
+  // 机器人朝向与"最近点往前 lookahead 处"路径方向的夹角（路径坐标系）
+  double headingErrorToPath(const geometry_msgs::msg::PoseStamped & robot, double lookahead) const;
   geometry_msgs::msg::TwistStamped rotateCommand(
     const geometry_msgs::msg::PoseStamped & pose, const geometry_msgs::msg::Twist & velocity, double angle);
   void switchMode(Mode m, const char * why);
@@ -118,8 +126,16 @@ protected:
   double goal_x_{0.0}, goal_y_{0.0};
   bool final_rotate_active_{false};   // 已进 xy 容差，只转航向直到换目标
   int final_rotate_dir_{0};
+  bool final_rotate_yaw_ok_{false};   // final_rotate 航向已到位但 dist > xy_tol 时计时（防 goal_checker 被复位后死等）
+  rclcpp::Time final_rotate_yaw_ok_since_;
+  bool near_align_active_{false};     // NEAR 阶段带迟滞对正中
+  int near_align_dir_{0};
+  bool near_stall_armed_{false};      // 近目标看门狗（进入 NEAR 后拉起，NEAR <-> PRIMARY 反复切不清零）
+  bool near_stall_final_reset_used_{false};
+  double near_stall_best_dist_{0.0};
+  rclcpp::Time near_stall_t0_;
   int rotate_dir_{0};                 // 起步原地转锁定的方向（+1 左 / -1 右，0 = 未定）
-  double last_wz_{0.0};               // 上一周期输出的 wz（final_rotate 的角加速度限幅用）
+  double last_wz_{0.0};               // 上一周期输出的 wz（final_rotate / near_align 的角加速度限幅用）
   Motion last_emitted_{Motion::STOP};   // 上一周期实际输出的动作
   Motion last_moving_{Motion::STOP};    // 最近一次输出的非停动作
   Mode last_moving_mode_{Mode::PRIMARY};   // 发出 last_moving_ 时所在阶段
@@ -137,8 +153,10 @@ protected:
   double forward_sampling_distance_, goal_change_tolerance_, transform_tolerance_;
   double control_duration_;
   double stall_timeout_, stall_min_progress_, stall_detour_reset_;
+  double near_stall_timeout_;
+  double near_align_start_angle_, near_align_stop_angle_, near_align_lookahead_;
   bool final_rotate_;
-  double final_rotate_min_vel_, final_rotate_decel_, final_rotate_xy_margin_;
+  double final_rotate_min_vel_, final_rotate_decel_, final_rotate_xy_margin_, final_rotate_exit_margin_;
   double settle_time_, settle_max_time_, settle_max_linear_, settle_max_angular_;
   bool settle_mid_path_;
   double motion_vx_threshold_, motion_wz_threshold_;

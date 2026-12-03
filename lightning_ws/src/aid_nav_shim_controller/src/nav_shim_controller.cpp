@@ -65,10 +65,15 @@ void NavShimController::configure(
   stall_timeout_ = p("stall_timeout", rclcpp::ParameterValue(10.0)).as_double();
   stall_min_progress_ = p("stall_min_progress", rclcpp::ParameterValue(0.25)).as_double();
   stall_detour_reset_ = p("stall_detour_reset", rclcpp::ParameterValue(0.3)).as_double();
+  near_stall_timeout_ = p("near_stall_timeout", rclcpp::ParameterValue(15.0)).as_double();
+  near_align_start_angle_ = p("near_align_start_angle", rclcpp::ParameterValue(0.60)).as_double();
+  near_align_stop_angle_ = p("near_align_stop_angle", rclcpp::ParameterValue(0.20)).as_double();
+  near_align_lookahead_ = p("near_align_lookahead", rclcpp::ParameterValue(0.40)).as_double();
   final_rotate_ = p("final_rotate", rclcpp::ParameterValue(true)).as_bool();
   final_rotate_min_vel_ = p("final_rotate_min_vel", rclcpp::ParameterValue(0.35)).as_double();
   final_rotate_decel_ = p("final_rotate_decel", rclcpp::ParameterValue(1.5)).as_double();
   final_rotate_xy_margin_ = p("final_rotate_xy_margin", rclcpp::ParameterValue(0.05)).as_double();
+  final_rotate_exit_margin_ = p("final_rotate_exit_margin", rclcpp::ParameterValue(0.15)).as_double();
   settle_time_ = p("settle_time", rclcpp::ParameterValue(0.6)).as_double();
   settle_max_time_ = p("settle_max_time", rclcpp::ParameterValue(1.2)).as_double();
   settle_max_linear_ = p("settle_max_linear", rclcpp::ParameterValue(0.15)).as_double();
@@ -98,12 +103,17 @@ void NavShimController::configure(
     near_goal_exit_hysteresis_, rotate_to_heading_ ? "on" : "off", rotate_start_angle_, rotate_stop_angle_,
     rotate_angular_vel_);
   RCLCPP_INFO(
-    logger_, "NavShimController '%s': stall check %s (%.2f m in %.1f s)", plugin_name_.c_str(),
-    stall_timeout_ > 0.0 ? "on" : "off", stall_min_progress_, stall_timeout_);
+    logger_, "NavShimController '%s': stall check %s (%.2f m in %.1f s), near stall %s (%.1f s), "
+    "near align %s (%.2f -> %.2f rad, lookahead %.2f m)", plugin_name_.c_str(),
+    stall_timeout_ > 0.0 ? "on" : "off", stall_min_progress_, stall_timeout_,
+    near_stall_timeout_ > 0.0 ? "on" : "off", near_stall_timeout_,
+    near_align_start_angle_ > 0.0 ? "on" : "off", near_align_start_angle_, near_align_stop_angle_,
+    near_align_lookahead_);
   RCLCPP_INFO(
-    logger_, "NavShimController '%s': final rotate %s (min %.2f rad/s, decel %.2f), settle %.2f s (max %.2f s, "
-    "odom < %.2f m/s / %.2f rad/s, %s)", plugin_name_.c_str(), final_rotate_ ? "on" : "off", final_rotate_min_vel_,
-    final_rotate_decel_, settle_time_, settle_max_time_, settle_max_linear_, settle_max_angular_,
+    logger_, "NavShimController '%s': final rotate %s (min %.2f rad/s, decel %.2f, exit +%.2f m), "
+    "settle %.2f s (max %.2f s, odom < %.2f m/s / %.2f rad/s, %s)", plugin_name_.c_str(),
+    final_rotate_ ? "on" : "off", final_rotate_min_vel_, final_rotate_decel_, final_rotate_exit_margin_,
+    settle_time_, settle_max_time_, settle_max_linear_, settle_max_angular_,
     settle_mid_path_ ? "everywhere" : "arrival / start only");
 }
 
@@ -142,8 +152,13 @@ void NavShimController::setPlan(const nav_msgs::msg::Path & path)
       have_goal_ = true;
       align_pending_ = true;
       stall_armed_ = false;
+      near_stall_armed_ = false;
+      near_stall_final_reset_used_ = false;
+      near_align_active_ = false;
+      near_align_dir_ = 0;
       final_rotate_active_ = false;
       final_rotate_dir_ = 0;
+      final_rotate_yaw_ok_ = false;
       rotate_dir_ = 0;
     }
   }
@@ -222,15 +237,60 @@ void NavShimController::checkStall(const geometry_msgs::msg::PoseStamped & robot
   }
 }
 
-double NavShimController::headingErrorToPath(const geometry_msgs::msg::PoseStamped & robot)
+void NavShimController::checkNearStall(double dist)
+{
+  // 近目标阶段兜底看门狗：避免 NEAR 模式或 NEAR <-> PRIMARY 反复横跳时（如障碍挡点、绕圈）既不触发
+  // PRIMARY 的 checkStall，又被 SimpleProgressChecker 误判为“在移动”。
+  if (near_stall_timeout_ <= 0.0) {
+    return;
+  }
+  const double disarm_dist = near_goal_distance_ + near_goal_exit_hysteresis_ + 0.5;
+  if (dist > disarm_dist) {
+    near_stall_armed_ = false;
+    near_stall_final_reset_used_ = false;
+    return;
+  }
+  if (mode_ != Mode::NEAR && !near_stall_armed_) {
+    return;
+  }
+  const rclcpp::Time now = clock_->now();
+  if (!near_stall_armed_) {
+    near_stall_armed_ = true;
+    near_stall_final_reset_used_ = false;
+    near_stall_best_dist_ = dist;
+    near_stall_t0_ = now;
+    return;
+  }
+  if (dist < near_stall_best_dist_ - stall_min_progress_) {
+    near_stall_best_dist_ = dist;
+    near_stall_t0_ = now;
+    return;
+  }
+  if ((now - near_stall_t0_).seconds() > near_stall_timeout_) {
+    near_stall_armed_ = false;
+    near_stall_final_reset_used_ = false;
+    stalled_ = true;
+    const std::string msg = "NavShim: near-goal stall (no arrival in " +
+      std::to_string(near_stall_timeout_) + " s, dist " + std::to_string(dist) +
+      " m, best " + std::to_string(near_stall_best_dist_) + " m)";
+    RCLCPP_WARN(logger_, "%s", msg.c_str());
+#ifdef AID_NAV2_HUMBLE
+    throw nav2_core::PlannerException(msg);
+#else
+    throw nav2_core::FailedToMakeProgress(msg);
+#endif
+  }
+}
+
+double NavShimController::headingErrorToPath(const geometry_msgs::msg::PoseStamped & robot, double lookahead) const
 {
   const auto & poses = path_.poses;
   const double rx = robot.pose.position.x, ry = robot.pose.position.y;
   const size_t k = nearestIndex(robot);
-  // 从最近点沿路径往前走 forward_sampling_distance，取那一点相对机器人的方位
+  // 从最近点沿路径往前走 lookahead，取那一点相对机器人的方位
   size_t j = k;
   double s = 0.0;
-  while (j + 1 < poses.size() && s < forward_sampling_distance_) {
+  while (j + 1 < poses.size() && s < lookahead) {
     s += std::hypot(
       poses[j + 1].pose.position.x - poses[j].pose.position.x,
       poses[j + 1].pose.position.y - poses[j].pose.position.y);
@@ -280,8 +340,12 @@ void NavShimController::switchMode(Mode m, const char * why)
   RCLCPP_INFO(logger_, "NavShim mode %s -> %s (%s)", modeName(mode_), modeName(m), why);
   mode_ = m;
   stall_armed_ = false;
+  // near_stall_armed_ 故意不清零：NEAR <-> PRIMARY 反复切换时继续计时，防止绕圈逃避看门狗
+  near_align_active_ = false;
+  near_align_dir_ = 0;
   final_rotate_active_ = false;
   final_rotate_dir_ = 0;
+  final_rotate_yaw_ok_ = false;
   rotate_dir_ = 0;
 }
 
@@ -352,6 +416,58 @@ void NavShimController::settle(geometry_msgs::msg::TwistStamped & cmd, const geo
   }
 }
 
+void NavShimController::decelSpinCommand(
+  double err, double stop_tol, int & locked_dir, geometry_msgs::msg::TwistStamped & cmd) const
+{
+  // 锁转向：目标在身后 ±30° 内时（|err| > 150°）定位 / 步态抖动会让最短方向来回换，沿用已选的方向
+  int dir = err > 0.0 ? 1 : -1;
+  if (locked_dir != 0 && dir != locked_dir && std::fabs(err) > 2.6) {
+    dir = locked_dir;
+  }
+  locked_dir = dir;
+  // 减速：离容差边界还剩 Δ 时 v = sqrt(v_min^2 + 2·a·Δ)，到边界时降到 final_rotate_min_vel（不再从全速一步到 0）
+  const double rem = std::max(0.0, std::fabs(err) - stop_tol);
+  const double v = std::min(
+    rotate_angular_vel_, std::sqrt(
+      final_rotate_min_vel_ * final_rotate_min_vel_ + 2.0 * final_rotate_decel_ * rem));
+  const double target = dir * v;
+  const double dw = max_angular_accel_ * control_duration_;
+  if (target * last_wz_ > 0.0 && std::fabs(target) < std::fabs(last_wz_)) {
+    cmd.twist.angular.z = target;   // 减速按曲线走，不受加速度限幅
+  } else {
+    cmd.twist.angular.z = std::clamp(target, last_wz_ - dw, last_wz_ + dw);
+  }
+}
+
+bool NavShimController::nearAlign(
+  const geometry_msgs::msg::PoseStamped & robot, geometry_msgs::msg::TwistStamped & cmd)
+{
+  if (near_align_start_angle_ <= 0.0) {
+    return false;
+  }
+  const double err = headingErrorToPath(robot, near_align_lookahead_);
+  if (!near_align_active_) {
+    if (std::fabs(err) <= near_align_start_angle_) {
+      return false;
+    }
+    near_align_active_ = true;
+    near_align_dir_ = 0;
+    RCLCPP_INFO(
+      logger_, "NavShim: near align start (err %.2f rad > %.2f), rotate before approach",
+      err, near_align_start_angle_);
+  } else if (std::fabs(err) <= near_align_stop_angle_) {
+    near_align_active_ = false;
+    near_align_dir_ = 0;
+    RCLCPP_INFO(
+      logger_, "NavShim: near align done (err %.2f rad <= %.2f), resume approach",
+      err, near_align_stop_angle_);
+    return false;
+  }
+  cmd.twist = geometry_msgs::msg::Twist();
+  decelSpinCommand(err, near_align_stop_angle_, near_align_dir_, cmd);
+  return true;
+}
+
 bool NavShimController::finalRotate(
   const geometry_msgs::msg::PoseStamped & robot, double dist, nav2_core::GoalChecker * goal_checker,
   geometry_msgs::msg::TwistStamped & cmd)
@@ -362,22 +478,32 @@ bool NavShimController::finalRotate(
     return false;
   }
   const double xy_tol = pose_tol.position.x;
+  const double exit_dist = xy_tol + std::max(0.0, final_rotate_exit_margin_);
   if (!final_rotate_active_) {
-    // 留 final_rotate_xy_margin：刚好压在容差边上时 goal_checker 那一刻可能还没判进（仿真 0.2999 m 进来，转完漂到 0.32 m，
-    // 航向对了却永远不判到达，原地等到 progress_checker 失败）
+    // 留 final_rotate_xy_margin：刚好压在容差边上时 goal_checker 那一刻可能还没判进
     if (dist > xy_tol - final_rotate_xy_margin_) {
       return false;
     }
     final_rotate_active_ = true;
     final_rotate_dir_ = 0;
+    final_rotate_yaw_ok_ = false;
+    near_align_active_ = false;
+    near_align_dir_ = 0;
+    // 首次进入 final_rotate 时给近点看门狗刷新一次 15 s 转身窗口（同一轮只刷新一次，防反复进出刷计时）
+    if (near_stall_armed_ && !near_stall_final_reset_used_) {
+      near_stall_final_reset_used_ = true;
+      near_stall_t0_ = clock_->now();
+    }
     RCLCPP_INFO(logger_, "NavShim: within xy tolerance (%.2f m < %.2f - %.2f), final rotate", dist, xy_tol,
       final_rotate_xy_margin_);
-  } else if (dist > xy_tol) {
-    // 原地转时身体漂出了 xy 容差（G1 转一次 13~41 cm）：goal_checker 未必锁住了位置（FollowPath 重发会复位它），交回 RPP 再进点
+  } else if (dist > exit_dist) {
+    // 漂移超过 xy_tol + final_rotate_exit_margin：退回 NEAR（先 nearAlign 对正再直线进点）
     final_rotate_active_ = false;
     final_rotate_dir_ = 0;
-    RCLCPP_INFO(logger_, "NavShim: drifted out of xy tolerance (%.2f m > %.2f) during final rotate, re-approach", dist,
-      xy_tol);
+    final_rotate_yaw_ok_ = false;
+    RCLCPP_INFO(
+      logger_, "NavShim: drifted out of final-rotate zone (%.2f m > %.2f + %.2f), re-approach",
+      dist, xy_tol, final_rotate_exit_margin_);
     return false;
   }
   const double tol = std::fabs(tf2::getYaw(pose_tol.orientation));
@@ -385,25 +511,31 @@ bool NavShimController::finalRotate(
     tf2::getYaw(robot.pose.orientation), tf2::getYaw(path_.poses.back().pose.orientation));
   cmd.twist = geometry_msgs::msg::Twist();
   if (std::fabs(err) <= tol) {
-    return true;   // goal_checker 本周期判到达
+    if (dist <= xy_tol) {
+      final_rotate_yaw_ok_ = false;
+      return true;   // goal_checker 本周期判到达
+    }
+    // 航向已到位且 dist 落在 (xy_tol, exit_dist]：正常情况下 SimpleGoalChecker(stateful: true)
+    // 本周期就会判到达；若因障碍重规划复位了 goal_checker，等 0.5 s 仍未结束则主动退回重进，避免死等。
+    const rclcpp::Time now = clock_->now();
+    if (!final_rotate_yaw_ok_) {
+      final_rotate_yaw_ok_ = true;
+      final_rotate_yaw_ok_since_ = now;
+      return true;
+    }
+    if ((now - final_rotate_yaw_ok_since_).seconds() >= 0.5) {
+      final_rotate_active_ = false;
+      final_rotate_dir_ = 0;
+      final_rotate_yaw_ok_ = false;
+      RCLCPP_INFO(
+        logger_, "NavShim: final rotate yaw aligned but dist %.2f m > %.2f m not accepted, re-approach",
+        dist, xy_tol);
+      return false;
+    }
+    return true;
   }
-  // 锁转向：目标在身后 ±30° 内时（|err| > 150°）定位 / 步态抖动会让最短方向来回换，沿用已选的方向
-  int dir = err > 0.0 ? 1 : -1;
-  if (final_rotate_dir_ != 0 && dir != final_rotate_dir_ && std::fabs(err) > 2.6) {
-    dir = final_rotate_dir_;
-  }
-  final_rotate_dir_ = dir;
-  // 减速：离容差边界还剩 Δ 时 v = sqrt(v_min^2 + 2·a·Δ)，到边界时降到 final_rotate_min_vel（不再从全速一步到 0）
-  const double v = std::min(
-    rotate_angular_vel_, std::sqrt(
-      final_rotate_min_vel_ * final_rotate_min_vel_ + 2.0 * final_rotate_decel_ * (std::fabs(err) - tol)));
-  const double target = dir * v;
-  const double dw = max_angular_accel_ * control_duration_;
-  if (target * last_wz_ > 0.0 && std::fabs(target) < std::fabs(last_wz_)) {
-    cmd.twist.angular.z = target;   // 减速按曲线走，不受加速度限幅
-  } else {
-    cmd.twist.angular.z = std::clamp(target, last_wz_ - dw, last_wz_ + dw);
-  }
+  final_rotate_yaw_ok_ = false;
+  decelSpinCommand(err, tol, final_rotate_dir_, cmd);
   return true;
 }
 
@@ -417,6 +549,11 @@ geometry_msgs::msg::TwistStamped NavShimController::computeVelocityCommands(
   if (have_last_call_ && (now - last_call_).seconds() > 2.0 * control_duration_) {
     stalled_ = false;
     stall_armed_ = false;
+    near_stall_armed_ = false;
+    near_stall_final_reset_used_ = false;
+    near_align_active_ = false;
+    near_align_dir_ = 0;
+    final_rotate_yaw_ok_ = false;
     last_emitted_ = Motion::STOP;
     last_wz_ = 0.0;
   }
@@ -463,12 +600,20 @@ geometry_msgs::msg::TwistStamped NavShimController::computeCommand(
   } else if (mode_ == Mode::NEAR && dist > near_goal_distance_ + near_goal_exit_hysteresis_) {
     switchMode(Mode::PRIMARY, "left near-goal zone");
   }
+  checkNearStall(dist);
 
   if (mode_ == Mode::NEAR) {
     if (final_rotate_) {
       geometry_msgs::msg::TwistStamped cmd;
       cmd.header = pose.header;
       if (finalRotate(robot, dist, goal_checker, cmd)) {
+        return cmd;
+      }
+    }
+    {
+      geometry_msgs::msg::TwistStamped cmd;
+      cmd.header = pose.header;
+      if (nearAlign(robot, cmd)) {
         return cmd;
       }
     }
@@ -485,7 +630,7 @@ geometry_msgs::msg::TwistStamped NavShimController::computeCommand(
   }
 
   if (rotate_to_heading_ && (align_pending_ || mode_ == Mode::ROTATE)) {
-    const double err = headingErrorToPath(robot);
+    const double err = headingErrorToPath(robot, forward_sampling_distance_);
     if (mode_ == Mode::PRIMARY && std::fabs(err) > rotate_start_angle_) {
       switchMode(Mode::ROTATE, "heading off path");
     } else if (mode_ == Mode::ROTATE && std::fabs(err) < rotate_stop_angle_) {
@@ -523,8 +668,13 @@ void NavShimController::reset()
   align_pending_ = false;
   stall_armed_ = false;
   stalled_ = false;
+  near_stall_armed_ = false;
+  near_stall_final_reset_used_ = false;
+  near_align_active_ = false;
+  near_align_dir_ = 0;
   final_rotate_active_ = false;
   final_rotate_dir_ = 0;
+  final_rotate_yaw_ok_ = false;
   rotate_dir_ = 0;
   last_emitted_ = Motion::STOP;   // 衔接计时（t_last_moving_）保留：下一个目标起步也要等停稳
   last_wz_ = 0.0;

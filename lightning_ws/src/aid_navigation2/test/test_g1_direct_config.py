@@ -315,6 +315,8 @@ class G1ParamTests(unittest.TestCase):
             self.assertIsNotNone(timer, name)
             self.assertLessEqual(float(timer.group(1)), 5.0)
             self.assertIn('<IsPathValid path="{path}"/>', bt)
+            self.assertIn('<GetCurrentPose ', bt)
+            self.assertIn('<ArePosesNear ', bt)
 
     def test_shim_controller(self):
         """FollowPath = shim（远处 MPPI、近目标 RPP）；FollowPathRPP = 备用纯 RPP。两块都只给正 vx。"""
@@ -336,9 +338,15 @@ class G1ParamTests(unittest.TestCase):
         sim = yaml.safe_load((SRC / 'test/nav_goal_sim/ctrl_shim_settle.yaml').read_text())
         sim_fp = sim['controller_server']['ros__parameters']['FollowPath']
         for k in ('settle_time', 'settle_mid_path', 'settle_max_time', 'settle_max_linear', 'settle_max_angular', 'motion_vx_threshold',
-                  'motion_wz_threshold', 'final_rotate', 'final_rotate_min_vel', 'final_rotate_decel', 'final_rotate_xy_margin'):
+                  'motion_wz_threshold', 'final_rotate', 'final_rotate_min_vel', 'final_rotate_decel', 'final_rotate_xy_margin',
+                  'final_rotate_exit_margin', 'near_stall_timeout', 'near_align_start_angle', 'near_align_stop_angle',
+                  'near_align_lookahead'):
             self.assertIn(k, fp, k)
             self.assertEqual(fp[k], sim_fp[k], k)
+        # 近目标对正触发角必须严格小于 RPP rotate_to_heading_min_angle，且带足够迟滞避免 45° 走↔转绕圈
+        self.assertGreater(fp['near_align_start_angle'], fp['near_align_stop_angle'] + 0.25)
+        self.assertLess(fp['near_align_start_angle'], fp['near']['rotate_to_heading_min_angle'] - 0.1)
+        self.assertGreaterEqual(fp['near_stall_timeout'], fp['stall_timeout'])
         self.assertGreaterEqual(fp['settle_max_time'], fp['settle_time'])
         # 动作类别阈值 = 桥接的抬速边界（vx 0.05 起抬到 0.3、|wz| 0.15 起算转）
         self.assertEqual(fp['motion_vx_threshold'], 0.05)

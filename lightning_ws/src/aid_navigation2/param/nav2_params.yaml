@@ -87,6 +87,13 @@ controller_server:
       stall_timeout: 10.0
       stall_min_progress: 0.25
       stall_detour_reset: 0.3
+      # 近目标看门狗：进入 NEAR 后（跨 NEAR <-> PRIMARY 切换不复位）15 s 内无 0.25 m 径向收敛则报失败交 BT 恢复
+      near_stall_timeout: 15.0
+      # 近目标带迟滞对正：NEAR 阶段未进 final_rotate 时，航向偏离路径 > 0.60 rad (~34°，低于 RPP 45°) 先原地对正到
+      # <= 0.20 rad (~11.5°) 再交回 RPP 直线进点，根治 RPP 45° 无迟滞走↔转绕圈死循环
+      near_align_start_angle: 0.60
+      near_align_stop_angle: 0.20
+      near_align_lookahead: 0.40
       # 换动作（走 / 左转 / 右转 / 后退 / 停后再动）前先站稳：上个动作结束后至少站 settle_time 秒，且 odom 降到
       # |vx| < settle_max_linear、|wz| < settle_max_angular（最多等 settle_max_time 秒）才放行下一个动作。
       # 实机 10-26 到点急停后 0.1 s 就原地转、转完 0.5 s 就起步，身体还在冲 / 转（摔倒风险）。settle_time 0.0 = 关。
@@ -110,6 +117,7 @@ controller_server:
       final_rotate_min_vel: 0.35
       final_rotate_decel: 1.5
       final_rotate_xy_margin: 0.05
+      final_rotate_exit_margin: 0.15
       # 仿真（src/test/nav_goal_sim ctrl_shim_settle.yaml，回放 10-26 实机目标 114 趟）：身体没停稳就换动作 3.2 → 0.2 次/趟，
       # 停稳后航向误差 9° → 4°，到点 114/114，每趟多 ~2 s；避障场景结果不变。
 
