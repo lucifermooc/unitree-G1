@@ -46,7 +46,7 @@
 
 > **这一层的架构使命**：确保送进第二层前端的每一帧点云“**时间对齐、无车身脏点、带单点时间戳**”，否则后面算法再高级也会被脏数据带偏。
 
-### 1.1 输入与核心动作（本地源码：[pointcloud_preprocess.cc](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/pointcloud_preprocess.cc#L40-L95)）
+### 1.1 输入与核心动作（本地源码：[pointcloud_preprocess.cc](lightning_ws/src/lightning-lm/src/core/lio/pointcloud_preprocess.cc#L40-L95)）
 1. **多传感器接入**：
    - **IMU（200 Hz）**：角速度 $\omega$、比力加速度 $a$（注意 Mid-360 内置 IMU 单位常为 `g`，需自适应乘 `9.81` 换算为 $\text{m/s}^2$）；
    - **3D LiDAR（10 Hz）**：Livox `CustomMsg`（保留每个激光点相对帧头的纳秒级 `offset_time`，转 ms 存 `point.time`，这是第二层去畸变的必要条件）；
@@ -75,7 +75,7 @@
 Lightning-LM 的前端（`LaserMapping`）与上图 FAST-LIO2 的**核心算法闭环完全同源**，只是在“状态维度、局部地图结构、加速与退化保护”上做了四大工程改造。下面按**单帧内部 5 个严格因果步骤**讲透：
 
 ### 2.1 Step 1 & 2：IMU 前向传播（预测）→ 反向传播（去畸变）
-- **源码**：[imu_processing.hpp](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/imu_processing.hpp#L189-L320)
+- **源码**：[imu_processing.hpp](lightning_ws/src/lightning-lm/src/core/lio/imu_processing.hpp#L189-L320)
 - **因果铁律（顺序绝不能颠倒）**：
   1. **先做 IMU 前向传播（Forward Propagation）**：开机静止对齐初始重力与陀螺零偏 $b_g$ 后，遍历 $[t_{k-1}, t_k]$ 内每条 IMU，中值积分递推名义状态与误差协方差 $P$ 到激光帧尾 $t_{\text{end}}$，得到预测先验 $\hat{x}_{k|k-1}$，并把每个 IMU 时刻的状态快照记入轨迹表 `imu_pose_`；
   2. **再做点云反向传播去畸变（Backward Undistortion）**：有了 `imu_pose_` 轨迹表，才能倒序遍历按 `offset_time` 排好序的激光点，插值出每个点发射时刻 $t_i$ 的位姿，将整帧点云统一反投影到**帧尾时刻 $t_{\text{end}}$** 的雷达系：
@@ -83,7 +83,7 @@ Lightning-LM 的前端（`LaserMapping`）与上图 FAST-LIO2 的**核心算法�
   - **为什么投影到帧尾？** 让紧随其后的观测更新直接修正当前最新时刻 $t_{\text{end}}$ 的状态，消除 100 ms 扫描周期带来的固有更新延迟。
 
 ### 2.2 Step 3：ESKF 观测残差到底是怎么来的？（`ObsModel` 核心机制）
-- **源码**：[laser_mapping.cc:639-768](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L639-L768)
+- **源码**：[laser_mapping.cc:639-768](lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L639-L768)
 - 很多人讲 ESKF 时只背公式，却答不出“激光观测的残差 $r$ 和雅可比 $H$ 从哪来”。看图 2 第二层的红色核心框，整个过程只有 4 步：
   1. **投射到世界系**：用当前第 $\kappa$ 次迭代估计的位姿 $(R, t)$，把去畸变点 $p_L$ 变换到世界系：
      $$p_W = R (R_{IL} p_L + t_{IL}) + t = R p_I + t$$
@@ -95,7 +95,7 @@ Lightning-LM 的前端（`LaserMapping`）与上图 FAST-LIO2 的**核心算法�
      所有有效点并行累加成一个极小的 **$6\times 6$ 信息矩阵 $H^\top H = \sum J_i^\top J_i$** 和 **$6\times 1$ 信息向量 $H^\top r = \sum J_i^\top (-r_i)$**，交回 ESKF 求解。
 
 ### 2.3 Step 4：IESKF 流形迭代更新、Woodbury 降维与退化投影
-- **源码**：[eskf.cc:105-295](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/eskf.cc#L105-L295)、[nav_state.h:102-126](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/common/nav_state.h#L102-L126)
+- **源码**：[eskf.cc:105-295](lightning_ws/src/lightning-lm/src/core/lio/eskf.cc#L105-L295)、[nav_state.h:102-126](lightning_ws/src/lightning-lm/src/common/nav_state.h#L102-L126)
 
 1. **为什么叫 ESKF（误差状态）+ IESKF（迭代）？**
    - **ESKF**：把状态拆成 **流形上的名义状态 $x$** + **切空间 0 附近的小量误差状态 $\delta x$**，避免欧拉角万向锁和四元数单位模长破坏，线性化精度高；
@@ -108,15 +108,15 @@ Lightning-LM 的前端（`LaserMapping`）与上图 FAST-LIO2 的**核心算法�
    $$P_{\text{info}} = \left(\frac{P}{R_{\text{lidar}}}\right)^{-1} + H^\top H, \qquad \delta x = P_{\text{info}}^{-1} H^\top r + \big(P_{\text{info}}^{-1} H^\top H - I\big)(\hat{x}_k^\kappa \boxminus \hat{x}_{k|k-1})$$
    求逆矩阵维度直接压成常数级 **$n\times n$（12×12 或 24×24）**！
 4. **Lightning-LM 在更新步独有的四大工程加固**：
-   - **12D 状态精简（去 `MTK` 宏）**：对比 FAST-LIO2 **24D**（$S^2$ 重力 23D：`R, p, v, bg, ba, g, R_IL, t_IL`）和 Faster-LIO **18D**（无外参），本地 [nav_state.h:19-28](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/common/nav_state.h#L19-L28) 裁剪为 **12D `[pos, rot, vel, bg]`**——删去低速平面下弱可观的 `ba`、初始化后固定 `grav_ = (0,0,-9.81)`、`oplus()` 中注释了 `vel_ += acc * dt` 防短时发散（代价：极度依赖静止初始化，挪步开机重力会歪 ~8°）；
-   - **6D 特征值退化零空间投影**（[eskf.cc:199-225](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/eskf.cc#L199-L225)）：对 $6\times 6$ `HTH` 特征分解，将特征值 $\le 10^{-3}\lambda_{\max}$ 的退化方向投影清零（长走廊轴向回退信任 IMU 先验，并膨胀协方差）；
+   - **12D 状态精简（去 `MTK` 宏）**：对比 FAST-LIO2 **24D**（$S^2$ 重力 23D：`R, p, v, bg, ba, g, R_IL, t_IL`）和 Faster-LIO **18D**（无外参），本地 [nav_state.h:19-28](lightning_ws/src/lightning-lm/src/common/nav_state.h#L19-L28) 裁剪为 **12D `[pos, rot, vel, bg]`**——删去低速平面下弱可观的 `ba`、初始化后固定 `grav_ = (0,0,-9.81)`、`oplus()` 中注释了 `vel_ += acc * dt` 防短时发散（代价：极度依赖静止初始化，挪步开机重力会歪 ~8°）；
+   - **6D 特征值退化零空间投影**（[eskf.cc:199-225](lightning_ws/src/lightning-lm/src/core/lio/eskf.cc#L199-L225)）：对 $6\times 6$ `HTH` 特征分解，将特征值 $\le 10^{-3}\lambda_{\max}$ 的退化方向投影清零（长走廊轴向回退信任 IMU 先验，并膨胀协方差）；
    - **Anderson Acceleration（安德森加速）**：把 IESKF 视作不动点迭代，利用历史残差组合加速收敛，残差反弹超 1% 自动回退；
    - **单步跳变硬门控**：单次更新平移 $> 0.5\text{ m}$ 或旋转 $> 5^\circ$ 直接拒绝整帧更新回退 `start_x`。
 5. **`Q`、`R` 调参物理铁律**：`Q` 管预测模型（IMU）噪声、`R` 管外部观测（激光/RTK）噪声；`P` 和 `K` 是内部递推量绝不手调。**外部观测跳变 → 调大 `R`；输出波形震荡 → 调大 `R` 或调小 `Q`**。
 
 ### 2.4 Step 5：前端输出与双滤波器机制（`kf_` vs `kf_imu_`）
 - **收敛收尾**：一次性更新后验协方差 $P_k = (I - KH)P_{k|k-1}$，产出 10 Hz 局部里程计 `LO`（`odom` 系），判定关键帧并把当前帧写入第四层 `iVox`；
-- **为什么低频 10 Hz 雷达能输出 100–200 Hz 零延迟位姿？** 前端内部同时维护了主滤波器 `kf_`（10 Hz 激光更新）和从滤波器 `kf_imu_`（200 Hz 纯 IMU 预测产生 `DR`）；每当 `kf_` 经激光更新完，立刻执行 **`kf_imu_ = kf_` 重置清零漂移 + 重放 `imu_buffer_` 追平到当前时刻**（[laser_mapping.cc:319-337](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L319-L337)）。
+- **为什么低频 10 Hz 雷达能输出 100–200 Hz 零延迟位姿？** 前端内部同时维护了主滤波器 `kf_`（10 Hz 激光更新）和从滤波器 `kf_imu_`（200 Hz 纯 IMU 预测产生 `DR`）；每当 `kf_` 经激光更新完，立刻执行 **`kf_imu_ = kf_` 重置清零漂移 + 重放 `imu_buffer_` 追平到当前时刻**（[laser_mapping.cc:319-337](lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L319-L337)）。
 
 ---
 
@@ -127,7 +127,7 @@ Lightning-LM 的前端（`LaserMapping`）与上图 FAST-LIO2 的**核心算法�
 Lightning-LM 的架构清晰之处在于：**前端建图和定位完全共用，但第三层后端明确拆成两条独立分支**（见图 2 紫色大框），且底层统一采用自研类 g2o 稀疏图优化库 **`miao`**（⚠️ **不是重写 Ceres**）。
 
 ### 3.1 分支 A：建图模式后端（`SlamSystem` = 回环检测 + 全局位姿图）
-- **源码**：[loop_closing.cc:28-250](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/loop_closing/loop_closing.cc#L28-L250)
+- **源码**：[loop_closing.cc:28-250](lightning_ws/src/lightning-lm/src/core/loop_closing/loop_closing.cc#L28-L250)
 1. **回环检测（Loop Closing）**：
    - 每 20 帧检索历史关键帧（空间距离 `< 20 m` 且 ID 间隔 `≥ 50`）；
    - 用候选帧前后各 **20 个关键帧** 拼局部子图（`src_submap_range: 20`），依次跑 `10 m → 5 m → 2 m → 1 m` 多分辨率 NDT 配准；
@@ -138,7 +138,7 @@ Lightning-LM 的架构清晰之处在于：**前端建图和定位完全共用�
    - **闭环联动**：优化完所有历史关键帧位姿后，立刻触发回调通知第四层**重绘 `g2p5` 2D 栅格图**，并在存盘时导出全局一致的 3D 点云与 `TiledMap`。
 
 ### 3.2 分支 B：定位模式后端（`LidarLoc` 全局配准 + `LocGuard` 仲裁 + `PGO` 滑窗图优化）
-- **源码**：[lidar_loc.cc:579-875](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/localization/lidar_loc/lidar_loc.cc#L579-L875)、[pgo_impl.cc:79-495](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/localization/pose_graph/pgo_impl.cc#L79-L495)、[pgo.cc:28-177](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/localization/pose_graph/pgo.cc#L28-L177)
+- **源码**：[lidar_loc.cc:579-875](lightning_ws/src/lightning-lm/src/core/localization/lidar_loc/lidar_loc.cc#L579-L875)、[pgo_impl.cc:79-495](lightning_ws/src/lightning-lm/src/core/localization/pose_graph/pgo_impl.cc#L79-L495)、[pgo.cc:28-177](lightning_ws/src/lightning-lm/src/core/localization/pose_graph/pgo.cc#L28-L177)
 
 1. **全局地图配准（`LidarLoc`）**：
    - **初值递推解耦**：绝不直接拿 LIO 绝对位姿，而是只取 LIO 帧间无累计漂移的相对增量叠在上一帧全局锚点上：$T_{\text{guess}} = T_{\text{last\_abs}} \cdot (T_{\text{lo}, k-1}^{-1} T_{\text{lo}, k})$；
@@ -165,9 +165,9 @@ Lightning-LM 在架构上维护了 **三张各司其职的地图**（见图 2 �
 
 | 地图类型 | 数据结构与核心机制 | 服务对象（反馈去向） | 关键源码与工程细节 |
 | :--- | :--- | :--- | :--- |
-| **1. 局部在线地图（`iVox`）** | 稀疏体素哈希表 `unordered_map` + **LRU 双向链表淘汰**（替代 FAST-LIO2 的 `ikd-Tree` 动态平衡树 + Box Delete） | **反向反馈给第二层前端 `ObsModel`**，提供最近 5 点拟合平面以计算 ESKF 点面残差 | [ivox3d.h](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/ivox3d/ivox3d.h#L37-L100)：`NEARBY18` 检索，天然支持 C++17 无锁并行，比 `ikd-Tree` 快 **2–5 倍** |
-| **2. 全局 3D 分块地图（`TiledMap`）** | 建图存盘按 100 m 切分瓦片 + `index.txt`；定位期按**双阈值迟滞环**加载（≤200 m 载入，>400 m 卸载防边界抖动） | **反向反馈给第三层定位后端 `LidarLoc`**，提供 1.0 m NDT 体素高斯目标 | [tiled_map.cc:276](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/maps/tiled_map.cc#L276)：后台线程锁外重建 NDT 体素，进锁瞬间**双缓冲原子替换智能指针**，主线程零停顿 |
-| **3. 2.5D 导航栅格（`g2p5`）** | 截取离地 `0.5~1.0 m` 点云投影为 2D 占据栅格，监听第三层回环优化回调实时重绘 | 导出 `map.pgm` 与 `/map` 话题，供下游 Nav2 静态层与网页端显示（**不影响 3D 定位**） | [g2p5_map.cc:54](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/g2p5/g2p5_map.cc#L54)：按 **`16 × 0.05 = 0.8 m`** 子网格整块搬移，新原点必须按 `0.8 m` 整数倍对齐（修复前每次扩容错位最多 0.4 m 致 2D 多层墙） |
+| **1. 局部在线地图（`iVox`）** | 稀疏体素哈希表 `unordered_map` + **LRU 双向链表淘汰**（替代 FAST-LIO2 的 `ikd-Tree` 动态平衡树 + Box Delete） | **反向反馈给第二层前端 `ObsModel`**，提供最近 5 点拟合平面以计算 ESKF 点面残差 | [ivox3d.h](lightning_ws/src/lightning-lm/src/core/ivox3d/ivox3d.h#L37-L100)：`NEARBY18` 检索，天然支持 C++17 无锁并行，比 `ikd-Tree` 快 **2–5 倍** |
+| **2. 全局 3D 分块地图（`TiledMap`）** | 建图存盘按 100 m 切分瓦片 + `index.txt`；定位期按**双阈值迟滞环**加载（≤200 m 载入，>400 m 卸载防边界抖动） | **反向反馈给第三层定位后端 `LidarLoc`**，提供 1.0 m NDT 体素高斯目标 | [tiled_map.cc:276](lightning_ws/src/lightning-lm/src/core/maps/tiled_map.cc#L276)：后台线程锁外重建 NDT 体素，进锁瞬间**双缓冲原子替换智能指针**，主线程零停顿 |
+| **3. 2.5D 导航栅格（`g2p5`）** | 截取离地 `0.5~1.0 m` 点云投影为 2D 占据栅格，监听第三层回环优化回调实时重绘 | 导出 `map.pgm` 与 `/map` 话题，供下游 Nav2 静态层与网页端显示（**不影响 3D 定位**） | [g2p5_map.cc:54](lightning_ws/src/lightning-lm/src/core/g2p5/g2p5_map.cc#L54)：按 **`16 × 0.05 = 0.8 m`** 子网格整块搬移，新原点必须按 `0.8 m` 整数倍对齐（修复前每次扩容错位最多 0.4 m 致 2D 多层墙） |
 
 ---
 
@@ -184,7 +184,7 @@ Lightning-LM 在架构上维护了 **三张各司其职的地图**（见图 2 �
 ### 2. 当前代码库仍需留意的底层架构隐患（按四层归类）
 - **第一层**：`pointcloud_preprocess.cc:46` 空帧 `plsize - 1` 无符号下溢风险；
 - **第二层**：`imu_processing.hpp` 无静止方差检测（`C4`，切定位挪步重力初始化歪 ~8°）；`laser_mapping.cc:420` `20/180*M_PI` 整型除法为 0（`D3`）；Orin LIO 无丢帧偶发丢航向 ~8° 待复现（`CLAUDE.md` 4.13）；
-- **第三层**：[pgo_impl.cc:129](file:///home/ap/g1_work/unitree-G1/lightning_ws/src/lightning-lm/src/core/localization/pose_graph/pgo_impl.cc#L129) **`// CleanProblem();` 仍被注释**（`P1`，长跑时 `miao` 优化器顶点/边持续累积、边缘化先验未进图，`0.6` 权重阈值错配）；`Localize()` 两分支仍恒返回 `true`（`E4`）；`loc_global_init` 待接入自启。
+- **第三层**：[pgo_impl.cc:129](lightning_ws/src/lightning-lm/src/core/localization/pose_graph/pgo_impl.cc#L129) **`// CleanProblem();` 仍被注释**（`P1`，长跑时 `miao` 优化器顶点/边持续累积、边缘化先验未进图，`0.6` 权重阈值错配）；`Localize()` 两分支仍恒返回 `true`（`E4`）；`loc_global_init` 待接入自启。
 
 ### 3. 四大复杂工业场景的架构级解法（直接由四层推出）
 1. **长走廊退化 vs 车轮打滑仲裁**：第二层看 $H^\top H$ 特征值（确认走廊纵向退化）+ 陀螺仪角速度 vs 轮速角速度 / 电机电流 / 非退化区卡方检验（确认是否打滑，**绝不拿“匀速直线 IMU 加速度为 0”判打滑**）→ 退化方向屏蔽激光由可信轮速接管，若打滑则动态放大轮速观测噪声 `R`。
