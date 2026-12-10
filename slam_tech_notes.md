@@ -296,7 +296,182 @@
 
 ---
 
-## 六、SLAM 与定位核心技术 40 题自查清单（高频精华题库）
+## 六、第三阶段增量复盘：Cartographer 深度机制、FAST-LIO 流形更新、Nav2、C++ 容器/单例与高动态/跨楼层工程场景
+
+> 本节聚焦 **2D Cartographer 底层源码机制、FAST-LIO2 / IESKF 流形更新、Nav2 导航框架、C++ 容器与设计模式、以及高动态密集人流与跨楼层乘电梯定位** 五大板块，对反复出现的薄弱点做彻底清零，并沉淀专题 15–20。
+
+### 1. 本阶段核心复发点与新增盲区诊断
+
+#### 必须彻底清零的四大反复复发项
+1. **🔴 复发 1：Cartographer 再次误述“Node 与 Node 相互匹配”且混淆子图参数**
+   - 再次出现“Node 既和 Submap 匹配，也要和 Node 匹配”的错误说法（Cartographer 后端回环**只做 Node-to-Finished-Submap**，绝不做 Node-to-Node 全匹配）。
+   - 把单子图包含扫描帧数 **`num_range_data`**（如 40–90）与纯定位模式下保留的最新子图数量 **`max_submaps_to_keep`**（如 3–6）混为一谈。
+2. **🔴 复发 2：EKF / ESKF / IEKF 与状态量维度再次失守**
+   - 再次未能区分 **ESKF（名义状态 + 切空间小量误差状态线性化）** 与 **IEKF/IESKF（观测更新步内迭代高斯-牛顿重线性化）**。
+   - 状态量维度表述混杂：未区分 **FAST-LIO2 原版 24 维（$S^2$ 重力 23 维）**、**Faster-LIO 无外参 18 维** 与 **当前工程 Lightning-LM `NavState` 裁剪版 12 维**（经核对本地 [nav_state.h](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/common/nav_state.h#L21-L28)，确为 `pos, rot, vel, bg` 共 12 维，保留了陀螺零偏 `bg`，删去了加计零偏 `ba`、在线重力 `g` 与外参 `R_IL/t_IL`）。
+   - 无法完整写出 $SO(3)$ 流形上的广义加（$\boxplus$）与广义减（$\boxminus$）更新式。
+3. **🔴 复发 3：IMU 姿态外推与点云去畸变因果顺序再次颠倒**
+   - 再次先说“激光去畸变”，中途才补回“IMU 姿态外推”；铁律永远是 **先用高频 IMU 积分外推扫描周期内任意时刻的位姿轨迹，再把各激光点反向投影（去畸变）到统一时间戳**。
+4. **🔴 复发 4：C++ 底层基础连续失分**
+   - 忘记 `std::map` 底层是 **红黑树（有序、$O(\log n)$）**；分不清单例模式 **饿汉式 vs 懒汉式** 及 C++11 **Meyers' Singleton** 线程安全写法。
+
+#### 本轮新暴露的四大硬核盲区
+- **🆕 盲区 1：Cartographer 三大扫描匹配器、调参铁律与误闭环机制**（不知三大匹配器分工；调参时未先设 `POSE_GRAPH.optimize_every_n_nodes = 0` 关闭全局回环；不知单子图无回环重影排查链及误闭环检测剔除手段）。
+- **🆕 盲区 2：Nav2 核心架构与 Local Costmap 加速机制**（遗漏最核心的 **Behavior Tree `bt_navigator`** 架构解耦；遗漏 Local Costmap 的 **`rolling_window` 滚动窗口 + `updateBounds`/`updateCosts` 脏区局部更新**）。
+- **🆕 盲区 3：高动态密集人流场景 2D 激光动态过滤**（面对密集移动人群大面积遮挡，未掌握基于先验静态地图的自由空间一致性过滤、点云聚类跟踪与顶视/视觉辅助方案）。
+- **🆕 盲区 4：狭小拥挤电梯跨楼层定位状态机 & 未复用已有重定位校验机制**（梯内仅锁位姿而未同步禁用全局重定位与引入电梯井强先验；面对多峰歧义与校验问题，遗漏了本地代码已落地的 **`second <= 0.85 × best` 次优比值门控** 与 **`JumpRelock` 多帧运动一致性复验撤回**）。
+
+---
+
+### 2. 本轮全量技术问题逐项梳理与审查（模块 F）
+
+> 状态标记：`✅ 思路较好` ｜ `⚠️ 有瑕疵需补深` ｜ `❌ 概念/方案薄弱` ｜ `🔴 关键原理错误（优先纠正）`
+
+| 编号 | 技术问题 | 本轮作答要点与暴露缺陷 | 状态与精准纠偏 |
+| :---: | :--- | :--- | :--- |
+| **F-1** | Cartographer 整体架构与数据流 | 再次先说激光去畸变后补 IMU 外推；参数名遗忘；未清晰划分 Local SLAM 与 Global SLAM 双层架构。 | 🔴 **纠偏**：严格按 **Local SLAM**（体素滤波 → PoseExtrapolator 外推 → 去畸变 → CSM/Ceres 扫描匹配 → MotionFilter → 插入双活跃 Submap）与 **Global SLAM**（Node-to-Finished-Submap 分支定界约束构建 + Ceres SPA 位姿图优化）分段表述。 |
+| **F-2** | Cartographer 传感器输入组合：纯激光与引入 Odom 的影响 | 给出“IMU 航向 + 轮速线速度积分优于纯轮速”的实用经验（亮点）；漏列完整传感器清单、漏讲 3D 强依赖 IMU 对齐重力及 Odom 打滑/标定/权重拉偏问题。 | ⚠️ **补全**：2D 可纯激光（旋转缺去畸变易畸变），**3D 必须配 IMU**；引入 Odom 需严控车轮打滑、轮径/外参标定误差、时间戳偏移，且避免 `odometry_*_weight` 过大反拉激光匹配。 |
+| **F-3** | Cartographer 三大扫描匹配器适用场景与区别 | 仅凭印象猜测“2 个或 3 个”，核心名称与原理空白。 | 🔴 **必背**：`CeresScanMatcher2D`（梯度精配准）、`RealTimeCorrelativeScanMatcher2D`（前端局部窗暴力搜索供初值）、`FastCorrelativeScanMatcher2D`（多分辨率金字塔+分支定界，用于后端回环与全局重定位）。详见专题 15。 |
+| **F-4** | Cartographer Submap 大小（`num_range_data`）选型与影响 | **再次误称“Node 和 Node 匹配”**；混淆 `num_range_data`（单子图帧数 40–90）与 `max_submaps_to_keep`（定位保留子图数 3–6）。 | 🔴 **纠偏**：单子图过大 → 内部无全局优化导致前端累计漂移固化重影、后端拉不回；单子图过小 → 几何约束不足且子图数激增拖垮后端 SPA 算力。详见专题 16。 |
+| **F-5** | Cartographer 调参顺序（Local 与 Global 能否一起调？） | 称“基本一起调，没单独关过回环”。 | 🔴 **铁律纠偏**：**必须先设 `POSE_GRAPH.optimize_every_n_nodes = 0` 关闭后端**，纯调前端 Local SLAM 至每个单子图锐利无重影，再开启 Global SLAM 调回环分数阈值与 SPA 权重。详见专题 15。 |
+| **F-6** | 无回环时单子图内部重影/漂移排查（CPU/队列/传感器正常） | 先误归因回环，排除算力与队列后表示无解。 | ❌ **排查链补齐**：开启并调优 `use_online_correlative_scan_matching`；检查 `CeresScanMatcher2D` 平移/旋转先验权重是否过大拉偏点云；缩小 `num_range_data`；核查外参 TF、时间同步、`num_subdivisions_per_laser_scan` 与机身/玻璃反射过滤。详见专题 16。 |
+| **F-7** | Cartographer 误闭环检测与剔除机制 | 仅模糊记得存在相关参数，机制空白。 | 🔴 **三道防线**：前端高阈值防误报（`min_score` / `max_constraint_distance`）→ 后端 `huber_scale` 鲁棒核降权 → 里程计马氏距离一致性门控 / 多帧几何一致校验（PCM）与高残差剪边。详见专题 16。 |
+| **F-8** | FAST-LIO：IEKF vs EKF、状态量维度与 $SO(3)$ 流形更新 | 混淆 ESKF/IEKF；未区分 FAST-LIO2（24D/23D）与本地 Lightning-LM 裁剪版（12D）且口误删掉的内容；$SO(3)$ 流形更新卡壳。 | 🔴 **核心纠偏**：IEKF 在单次观测更新内**迭代高斯-牛顿重线性化**；FAST-LIO2 状态量 **24 维**（$S^2$ 重力 23 维）、Faster-LIO 无外参 **18 维**、本地 Lightning-LM 裁剪版 **12 维**（`pos, rot, vel, bg`）；$SO(3)$ 用 $R \leftarrow R \cdot \text{Exp}(\delta\theta)$ 更新。详见专题 17。 |
+| **F-9** | Nav2 核心架构与 Local Costmap 高效更新机制 | 漏讲最核心的 **Behavior Tree（`bt_navigator`）**；漏讲 Local Costmap 的 **`rolling_window` 滚动窗口 + 脏区局部更新**。 | 🔴 **补齐**：Nav2 以行为树编排 Planner/Controller/Recovery 异步 Action Server；Local Costmap 靠固定小尺寸跟随机器人的 `rolling_window` + 各 Layer 仅重算 `updateBounds` 脏矩形实现高频低耗时更新。详见专题 18。 |
+| **F-10** | C++ `std::map` vs `unordered_map` & 单例饿汉/懒汉 | 忘记 `std::map` 底层为**红黑树**；分不清单例**饿汉式与懒汉式**。 | 🔴 **补齐**：`std::map` = 红黑树（有序、$O(\log n)$、支持范围查询）；`unordered_map` = 哈希表（无序、平均 $O(1)$）；单例优先使用 C++11 **Meyers' Singleton**（局部静态变量懒汉式，标准保证线程安全）。详见专题 19。 |
+| **F-11** | 高动态密集人群场景：2D 激光如何过滤动态目标 | 仅停留在“过滤动态人群”概念层，具体 2D 实现思路空白。 | ❌ **方案补齐**：先验静态地图自由空间一致性过滤（剔除落入已知空闲区的射线）+ 帧间聚类/腿部运动跟踪 + 视觉/RGB-D 语义掩膜 + 内点率动态降权与顶视特征兜底。详见专题 20。 |
+| **F-12** | 狭小拥挤电梯跨楼层防定位跳变 & 多峰重定位校验 | 仅提停机锁位姿，漏掉禁全局重定位与电梯井跨层先验；重定位校验漏讲本地仓库已有算法机制。 | ❌ **闭环补齐**：梯内状态机锁死激光更新并**禁止低分触发全局重定位**，跨层切图直接用**电梯井已知位姿强先验 + 窄局部窗**初始化；多峰校验结合 **次优比值门控（`second ≤ 0.85 × best`）+ 多帧运动一致性复验撤回（`JumpRelock`）**。详见专题 20。 |
+
+---
+
+### 3. 六大新增核心专题标准详解（专题 15–20）
+
+#### 专题 15：Cartographer 架构、三大扫描匹配器与调参铁律
+1. **双层架构清晰主线**：
+   - **Local SLAM（前端）**：原始激光 → `VoxelFilter` 下采样 → **`PoseExtrapolator`（IMU/Odom 高频积分外推位姿）** → 按轨迹做运动去畸变（`num_subdivisions_per_laser_scan`）→ 扫描匹配（可选 CSM 粗搜 + `CeresScanMatcher2D` 精配准）→ `MotionFilter` 过滤静止帧 → 封装 `TrajectoryNode` 并更新至当前两个交替活跃的 `Submap`。
+   - **Global SLAM（后端）**：旧子图满 `2 × num_range_data` 冻结为 `Finished Submap` → 后台 `ConstraintBuilder` 对 `(Node, Finished Submap)` 执行回环搜索构建子图间约束 → 每累积 `optimize_every_n_nodes` 节点运行一次 Ceres **SPA（Sparse Pose Adjustment）** 全局非线性位姿图优化。
+2. **三大扫描匹配器精准对比**：
+
+| 扫描匹配器 | 底层算法 | 初值依赖 | 速度与精度 | 核心适用场景 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`CeresScanMatcher2D`** | 基于双线性插值占据栅格的梯度下降非线性最小二乘（Ceres） | **强依赖好初值**，初值差易陷局部极小 | 亚像素级高精度，单次极快 | Local SLAM 前端精配准；后端回环粗搜通过后的精修 |
+| **`RealTimeCorrelativeScanMatcher2D`** | 在给定局部平移/旋转窗口内对概率栅格做穷举暴力搜索 | 不依赖高精度初值，可跳出局部极小 | 较慢（窗口越大越慢），栅格级精度 | Local SLAM 前端可选模块（无 Odom/IMU 差/剧烈旋转时给 Ceres 提供可靠初值） |
+| **`FastCorrelativeScanMatcher2D`** | 离线预计算多分辨率最大池化栅格金字塔 + **Branch-and-Bound（分支定界）** 优先队列剪枝 | 无需近邻初值，支持大窗口甚至全图搜索 | 理论全局最优，剪枝后比暴力快数个数量级 | **Global SLAM 回环粗搜**与**纯定位全局重定位** |
+
+3. **Cartographer 调参铁律（严禁 Local 与 Global 混调）**：
+   - **第一步：彻底关闭后端回环**——设置 `POSE_GRAPH.optimize_every_n_nodes = 0`。
+   - **第二步：死磕前端 Local SLAM**——先校准 TF 外参/时间同步与传感器噪声，再调体素滤波、`num_range_data`、是否开启 `use_online_correlative_scan_matching` 及 `CeresScanMatcher2D` 的 `occupied_space_weight` / `translation_weight` / `rotation_weight`，直到**每一张独立 Submap 墙壁锐利、转弯无重影、直道无弯曲**。
+   - **第三步：开启后端 Global SLAM**——恢复 `optimize_every_n_nodes`（如 30–90），调 `constraint_builder.sampling_ratio`、`min_score`（0.6–0.7）、`max_constraint_distance` 与 SPA 权重（`matcher_translation/rotation_weight`、`odometry_*_weight`、`huber_scale`），实现大闭环无缝拉齐且 CPU 峰值可控。
+
+#### 专题 16：Submap 大小、无回环子图重影排查与误闭环剔除
+1. **`num_range_data` vs `max_submaps_to_keep`（绝不混淆）**：
+   - **`TRAJECTORY_BUILDER_2D.submaps.num_range_data`（单子图大小，典型值 40–90）**：决定单个 Submap 容纳多少帧激光（实际满 `2 × num_range_data` 冻结）。
+     - **过大（如 200+）**：Local SLAM 在子图内部不做全局优化，前端累计误差会直接**永久固化在单张子图内部导致内部重影/弯墙**，后续回环优化把子图当刚体旋转平移，**永远拉不直子图内部畸变**。
+     - **过小（如 10–20）**：子图覆盖几何结构太少，扫描与子图匹配约束不足易打滑，且 Submap 总数暴涨导致后端 SPA 优化耗时与回环搜索量剧增。
+   - **`TRAJECTORY_BUILDER.pure_localization_trimmer.max_submaps_to_keep`（典型值 3）**：仅在纯定位模式下控制滑窗保留多少个实时局部子图用于防止内存无限增长，与建图单子图大小完全不是同一概念。
+2. **无回环时单子图内部重影/漂移的系统排查链（假设 CPU/队列/传感器硬件均正常）**：
+   1. **先验权重过大反拉激光**：检查 `CeresScanMatcher2D` 的 `translation_weight`、`rotation_weight` 与 `occupied_space_weight` 比例——若平移/旋转先验权重相对占据匹配权重过高，当外推初值（轮速打滑或 IMU 偏差）稍有误差时，优化器会被先验强行拉偏导致叠图重影。
+   2. **初值落入局部极小**：开启 `use_online_correlative_scan_matching = true` 并设合理搜索窗，先由 CSM 给 Ceres 找准初值。
+   3. **单子图太大固化漂移**：调小 `num_range_data`（如从 120 降至 45–60），缩短单子图时间跨度。
+   4. **运动去畸变与外参/标定误差**：调大 `num_subdivisions_per_laser_scan`（把一帧激光按时间切分为多段分别插值去畸变）、复核 `base_link → laser` 外参偏角与时间戳延迟、检查 `min_range` / `max_range` 过滤掉车身结构遮挡或玻璃多路径伪点。
+3. **误闭环（False Loop Closure）的三道防线**：
+   - **第一道（事前严格准入）**：提高 `constraint_builder.min_score`（常规 0.55，相似走廊/对称房间提至 `0.65–0.72`）与 `global_localization_min_score`；缩小 `max_constraint_distance` 防止跨过远相似走廊乱连边；收紧 `FastCorrelativeScanMatcher` 搜索窗。
+   - **第二道（后端优化鲁棒核降权）**：在 Ceres SPA 优化器中为子图间回环约束边配置 **Huber Loss（`POSE_GRAPH.optimization_problem.huber_scale`）**（或 Cauchy 核），自动压低高残差异常回环边的梯度权重，避免单条误闭环把整张地图撕裂。
+   - **第三道（几何/时序一致性校验与剪边）**：回环边入图前用当前里程计协方差做**马氏距离/卡方检验**剔除物理不可达跳变；进阶工程中引入 **多帧连续一致性校验（Pairwise Consistency Maximization, PCM 最大团）** 或优化后残差统计剪除离群回环边。
+
+#### 专题 17：FAST-LIO2 / IESKF 更新步、标准状态量与 $SO(3)$ 流形运算
+1. **IEKF（IESKF）vs 标准 EKF / ESKF 的核心差异**：
+   - **标准 EKF**：在预测状态 $\hat{x}_{k|k-1}$ 处只做**一次**一阶泰勒线性化求 $H$ 与卡尔曼增益 $K$，单步更新后结束；当观测模型高度非线性（如点云点到面配准）或初值误差较大时，线性化截断误差显著。
+   - **IEKF / IESKF（迭代误差状态卡尔曼滤波）**：在**单次激光帧观测更新步内部**构造等价的 **MAP（最大后验）非线性最小二乘问题**，以预测状态为先验、点到面残差为观测，循环执行 **迭代高斯-牛顿更新**：
+     - 第 $\kappa$ 次迭代：用当前最新迭代估计 $\hat{x}_k^\kappa$ 重新把点云投影到世界系、重新找近邻平面、重新计算残差 $r^\kappa$ 与雅可比 $H^\kappa$（同时用流形雅可比 $J_k^\kappa$ 将先验协方差投影到当前切空间），求解增量 $\delta x^\kappa$ 并通过流形广义加更新 $\hat{x}_k^{\kappa+1} = \hat{x}_k^\kappa \boxplus \delta x^\kappa$；
+     - 直到 $\|\delta x^\kappa\| < \varepsilon$ 收敛（或达到最大迭代次数，如 3–5 次）后，再一次性更新后验协方差 $P_k$。
+   - **高效性核心（FAST-LIO2）**：利用 **Woodbury / Sherman-Morrison 矩阵恒等式** 将原本 $m \times m$（数千点云残差）的矩阵求逆转化为 $n \times n$（18×18 或 24×24 状态维度）求逆，使单帧迭代更新仅需毫秒级。
+2. **标准状态量维度对比（严格区分原版与裁剪版）**：
+   - **FAST-LIO2 完整状态（24 维；若重力用 $S^2$ 2 自由度流形则为 23 维）**：
+     $$x = \big[\underbrace{R}_{3\text{ (SO3)}},\ \underbrace{p}_{3},\ \underbrace{v}_{3},\ \underbrace{b_g}_{3},\ \underbrace{b_a}_{3},\ \underbrace{g}_{3\text{ (或 }2\text{)}},\ \underbrace{R_{IL}}_{3},\ \underbrace{t_{IL}}_{3}\big]$$
+   - **Faster-LIO 无在线外参标定版（18 维）**：
+     $$x = \big[\underbrace{R}_{3},\ \underbrace{p}_{3},\ \underbrace{v}_{3},\ \underbrace{b_g}_{3},\ \underbrace{b_a}_{3},\ \underbrace{g}_{3}\big]$$
+   - **本地 Lightning-LM 工程裁剪版（12 维，源码实证见 [nav_state.h:21-28](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/common/nav_state.h#L21-L28)）**：
+     $$x = \big[\underbrace{p}_{3},\ \underbrace{R}_{3\text{ (SO3)}},\ \underbrace{v}_{3},\ \underbrace{b_g}_{3}\big]$$
+     - 保留了最关键的陀螺零偏 $b_g$，删去在线外参（6 维）、加计零偏 $b_a$（3 维，避免低速平面激励不足时与倾角耦合发散）与在线重力 $g$（3 维，初始化固定为 `(0, 0, -9.81)`）；适合室内低速平面载体，但在高速高动态/大坡度室外场景下标准 FAST-LIO2 仍需保留 $b_a$ 与 $g$ 在线估计。
+3. **$SO(3)$ 流形上的广义加（$\boxplus$）与广义减（$\boxminus$）**：
+   - 旋转矩阵群 $SO(3) = \{R \in \mathbb{R}^{3\times 3} \mid R^T R = I,\ \det(R) = 1\}$ 对普通矩阵加法**不封闭**（$R_1 + R_2 \notin SO(3)$），因此必须在切空间李代数 $\mathfrak{so}(3) \cong \mathbb{R}^3$ 上定义局部微小扰动 $\delta\theta \in \mathbb{R}^3$：
+     - **广义加（状态注入 / 更新）**：
+       $$R \boxplus \delta\theta \triangleq R \cdot \text{Exp}(\delta\theta) = R \cdot \exp([\delta\theta]_\times)$$
+       （通过 Rodrigues 罗德里格斯公式将三维旋转矢量映射到合法正交旋转矩阵，保证更新后仍在 $SO(3)$ 流形上，且无欧拉角万向锁奇异性）。
+     - **广义减（误差 / 残差投影到切空间）**：
+       $$R_2 \boxminus R_1 \triangleq \text{Log}(R_1^T R_2) \in \mathbb{R}^3$$
+       （对应在 IEKF 迭代中计算当前迭代状态 $\hat{x}_k^\kappa$ 相对预测先验 $\hat{x}_{k|k-1}$ 的切空间偏差）。
+
+#### 专题 18：Nav2 核心架构与 Local Costmap 高效更新机制
+1. **Nav2 核心架构（为何相比 ROS 1 `move_base` 发生质变）**：
+   - **核心中枢：`bt_navigator`（Behavior Tree 行为树）**：彻底打破 ROS 1 `move_base` 硬编码的“规划→控制→恢复”有限状态机，将全局路径规划（`planner_server`）、局部轨迹跟踪控制（`controller_server`）、平滑器（`smoother_server`）与脱困行为（`behavior_server` / recovery）全部解耦为独立的 **ROS 2 Action Server + Lifecycle Node（生命周期管理节点）**，由 XML 定义的**行为树节点**按需编排组合（如定时重规划、遇障先清理代价地图再后退/旋转、动态切换控制器）。
+   - **插件化算法体系**：规划器（NavFn / Smac Planner / Hybrid-A*）、控制器（DWB / TEB / MPPI / Regulated Pure Pursuit）和代价地图图层（Static / Obstacle / Voxel / Inflation Layer）全部基于 `pluginlib` 热插拔。
+2. **Local Costmap 实现高频低耗时更新的四大机制**：
+   - **① Rolling Window（滚动窗口，最核心！）**：`rolling_window: true`，本地代价地图不覆盖整张大地图，而是一个**以机器人当前位姿为中心的固定小矩形（如 3 m × 3 m 或 5 m × 5 m）**；随机器人移动只需按格数平移/滚动数组索引并清空新移入边缘区域，复杂度从全图 $O(W_{\text{global}} \cdot H_{\text{global}})$ 骤降至常数级 $O(W_{\text{local}} \cdot H_{\text{local}})$。
+   - **② 脏区边界增量更新（Dirty Bounding Box）**：各插件层先调用 `updateBounds()` 仅上报本周期传感器视野或障碍物发生变化的最小包围盒 `[min_x, min_y, max_x, max_y]`，随后 `updateCosts()` 与膨胀层（`InflationLayer`）**只重算该脏矩形区域内的代价值**，避免全窗无意义重复计算。
+   - **③ 预计算查找表（Cached Distance / Cost LUT）**：`InflationLayer` 初始化时按膨胀半径预计算欧氏距离与代价衰减查表，运行期通过查表 + 优先队列 BFS 膨胀，避免实时开方与指数运算。
+   - **④ 多层分离与按需频率**：Global Costmap 低频更新（如 1 Hz）供全局规划，Local Costmap 高频更新（如 5–10 Hz）供局部避障，配合射线追踪（Raytracing）及时清除已移走的动态障碍残留。
+
+#### 专题 19：C++ `std::map` vs `std::unordered_map` 与单例模式（饿汉/懒汉）
+1. **`std::map` vs `std::unordered_map` 核心对比**：
+
+| 对比维度 | `std::map` | `std::unordered_map` |
+| :--- | :--- | :--- |
+| **底层数据结构** | **红黑树（Red-Black Tree，自平衡二叉搜索树）** | **哈希表（Hash Table，开链法 / 桶数组 + 链表）** |
+| **元素有序性** | 按 Key **严格升序排列**（支持自定义比较器） | **无序** |
+| **查找 / 插入 / 删除复杂度** | 稳定 **$O(\log n)$**（最坏仍为 $O(\log n)$） | 平均 **$O(1)$**，哈希冲突退化最坏 **$O(n)$** |
+| **内存与缓存** | 每节点需存父/左/右指针与颜色，空间开销稳定，无扩容抖动 | 需预留桶数组与负载因子扩容（rehash），偶尔触发重建抖动 |
+| **Key 要求与典型场景** | Key 仅需支持 `<`；适合需要**有序遍历、范围查询（`lower_bound`/`upper_bound`，如按时间戳插值查最近 IMU 帧）** | Key 需提供哈希函数与 `==`；适合**高频键值点查（如体素哈希 `iVox` 检索）** |
+
+2. **单例模式：饿汉式（Eager）vs 懒汉式（Lazy）与现代 C++11 最优解**：
+   - **饿汉式（Eager Initialization）**：类加载 / `main()` 执行前的静态初始化阶段就立刻构造唯一实例。
+     - 优点：天然线程安全、获取无分支判断；
+     - 缺点：即便全程未用到也占用内存/资源；多编译单元间存在 **Static Initialization Order Fiasco（静态初始化顺序未定义陷阱）**。
+   - **懒汉式（Lazy Initialization）**：第一次调用 `getInstance()` 时才按需构造实例。
+     - 传统指针版需用“双重检查锁（DCLP）+ `std::atomic` 内存屏障”防止指令重排与多线程重复构造，易写错且难回收内存；
+     - **现代 C++11 标准最优写法——Meyers' Singleton（局部静态变量懒汉式）**：
+       ```cpp
+       class ConfigManager {
+       public:
+           static ConfigManager& getInstance() {
+               static ConfigManager instance; // C++11 标准保证局部静态变量初始化天然线程安全（magic statics）
+               return instance;
+           }
+           ConfigManager(const ConfigManager&) = delete;
+           ConfigManager& operator=(const ConfigManager&) = delete;
+           ConfigManager(ConfigManager&&) = delete;
+           ConfigManager& operator=(ConfigManager&&) = delete;
+       private:
+           ConfigManager() = default;
+           ~ConfigManager() = default;
+       };
+       ```
+
+#### 专题 20：高动态密集人流 2D 动态过滤、跨楼层乘电梯防跳变与多峰重定位校验
+1. **高动态密集人流场景——2D 激光过滤动态人群的四层工程方案**：
+   - **第一层（定位期最有效）：静态先验地图自由空间一致性过滤（Static-Map Ray Gating）**
+     - 定位时用当前外推位姿将 2D 激光点投影到**已建好的先验静态占据地图**上：
+       - 若某条激光束终点落入地图的**已知高置信自由空间（Free Space）**且距离最近静态墙面超过阈值（如 `> 0.35 m`），大概率打在行人腿部或临时推车上 → **直接剔除或大幅降权，不参与 Scan Matching**；
+       - 仅保留落在静态墙体/立柱附近（或匹配残差内点）的激光束参与位姿优化。
+   - **第二层（帧间运动与聚类过滤）**：结合高频 Odom/IMU 补偿机器人自身运动后，对比连续 2–3 帧激光占据栅格差分（或对点云按距离欧氏聚类提取宽度 `0.15–0.6 m` 的腿部簇做多帧速度估计），剔除相对世界系速度 $> 0.2\text{ m/s}$ 的移动点簇。
+   - **第三层（多模态语义掩膜）**：若车身具备前置 RGB-D / 单目相机，用轻量检测/分割（如 YOLO-Nano）标出行人 2D 方位角区间，直接遮蔽对应角度扇区的激光点。
+   - **第四层（重度围堵降级与抗遮挡兜底）**：当静态有效内点比例跌破阈值（如 `< 25%`）时，动态放大激光观测协方差 `R`、**降级由轮式 Odom + IMU 短时航位推算（DR）撑过拥堵区**；彻底治本的硬件方案是增加**上视/顶视特征传感器**（顶视摄像头看天花板灯带/门牌、或顶视二维码/反光柱），完全绕开地面人群遮挡。
+2. **狭小拥挤电梯跨楼层定位防跳变——四态闭环状态机**：
+   - **常见误区**：仅冻结位姿却未关掉后台全局重定位，或切楼层地图时直接放开全图重定位 → 梯内被人群围住导致扫描匹配分数暴跌，触发全图误重定位瞬间把机器人“瞬移”到走廊另一头。
+   - **标准工程架构（与梯控信号 / 气压计 / 垂直加速度计联动）**：
+     1. **`APPROACH / ENTER`（进梯态）**：接近电梯口区域前用大厅静态特征做一次高置信校准；进窄门时提高轮速+IMU 融合权重。
+     2. **`IN_CABIN`（梯内锁死态）**：确认进入轿厢后，**同时冻结激光定位位姿更新 AND 强制禁用后台全局重定位触发器**；轿厢内仅允许基于轮速 Odom + IMU 维护小范围相对姿态（如梯内原地掉头准备面向电梯门）。
+     3. **`FLOOR_SWITCH`（跨层切图强先验初始化态）**：收到梯控到达目标楼层 `F_target` 信号（或垂直速度归零 + 开门信号）后，无缝加载目标楼层地图，**绝不做全图盲搜！** 直接利用标定好的**跨楼层电梯井统一坐标先验 `T_floor_elevator` 叠加轿厢内相对姿态**作为初始位姿，只开放极窄的局部搜索窗（如 `±0.5 m / ±10°`）等待开门。
+     4. **`EXIT_VERIFY`（出梯恢复态）**：电梯门打开驶出轿厢期间，先以 Odom+IMU DR 平稳过渡，待激光视野穿出轿厢门看到目标楼层大厅静态墙体、且静态内点率与匹配得分连续多帧达标后，恢复正常激光定位闭环（高要求场景可在轿厢顶或电梯厅门楣贴一枚高位反光板/二维码作零误差校准锚点）。
+3. **重定位触发、多峰歧义判断与结果在线校验闭环（结合本地源码）**：
+   - **触发条件**：正常定位中同时满足多项异常才触发（连续 $N$ 帧匹配得分/内点率低于门限、激光估计与轮速+IMU 位移持续大偏差如 `LocGuard` 滑窗报警），**且在电梯/已知高遮挡区显式屏蔽自动触发**。
+   - **多峰歧义防误判（Ambiguity Gating）**：全局搜索（BEV-FFT+3D 体素 / 3D-BBS / 分支定界）输出 Top-K 候选后，不仅要求最优得分 `best_score ≥ min_score`，还必须满足 **次优峰分离度门控（如本地 `bev_search.py` 的 `second_score ≤ 0.85 × best_score`，空间非极大值抑制后比较）**；若多个对称房间/走廊得分接近，判定为“几何歧义”，**拒绝直接采纳**，提示继续微动多视角观测或切辅助特征。
+   - **结果在线复验与自动撤回（Verification & Rollback）**：接受重定位位姿后不立刻无条件信任，而是进入观察窗口（参考本地 `loc_guard.cc` 的 **`JumpRelock` 机制**）：要求接下来数帧/移动一小段距离内，激光配准位移增量与轮速+IMU 里程计增量保持高度一致且匹配得分稳定；若复验失败，**自动撤回至原状态并重新触发**，彻底杜绝“重定位一次把车定到墙里”。
+
+---
+
+## 七、SLAM、定位与导航核心技术 55 题自查清单（高频精华题库）
 
 > 建议定期脱稿自查，完全讲清原理与代码实现后在 `[ ]` 中打勾；权重标记：`🔥🔥🔥 极高频核心` ｜ `🔥🔥 高频重点` ｜ `🔥 深度专项`。
 
@@ -351,3 +526,20 @@
 - [ ] **38.** `🔥` **浅拷贝与深拷贝**的本质区别是什么？浅拷贝在含指针成员时会引发什么内存风险？它与值传递/引用传递有何区别？（→ 见专题 7）
 - [ ] **39.** `🔥` ROS 常用**四种通信机制**（Topic / Service / Action / Parameter）的语义与适用场景分别是什么？（→ 见模块 D-6）
 - [ ] **40.** `🔥` ROS 2 单节点多订阅如何实现并发回调？**`MutuallyExclusive` 与 `Reentrant` 回调组**有何区别？**`MultiThreadedExecutor`** 默认并发线程数如何确定？（→ 见专题 8 & 源码手册专题 10）
+
+### 模块 7：Cartographer 深度、FAST-LIO 流形、Nav2 与复杂场景专项（15 题）
+- [ ] **41.** `🔥🔥` Cartographer **Local SLAM 与 Global SLAM 完整数据流**是什么？为什么必须先由 `PoseExtrapolator` 外推位姿再做点云运动去畸变？（→ 见专题 15）
+- [ ] **42.** `🔥` Cartographer 支持哪些传感器输入？**纯激光（无 IMU / 无 Odom）与加入轮式 Odom** 各自存在哪些局限与工程隐患？（→ 见模块 F-2 & 专题 15）
+- [ ] **43.** `🔥🔥` Cartographer **三大扫描匹配器**（`CeresScanMatcher2D`、`RealTimeCorrelativeScanMatcher2D`、`FastCorrelativeScanMatcher2D`）的原理、优缺点与适用场景分别是什么？（→ 见专题 15）
+- [ ] **44.** `🔥🔥` Cartographer 中 **`num_range_data`（单子图大小）与 `max_submaps_to_keep`** 有何区别？单子图过大或过小分别会导致什么后果？（→ 见专题 16）
+- [ ] **45.** `🔥🔥` Cartographer 的**标准调参顺序**是什么？为什么必须先设 `POSE_GRAPH.optimize_every_n_nodes = 0` 关闭后端回环？（→ 见专题 15）
+- [ ] **46.** `🔥` Cartographer **未触发回环时单个 Submap 内部仍出现重影或漂移**（假设 CPU、队列与传感器硬件均正常），应按什么清单逐步排查？（→ 见专题 16）
+- [ ] **47.** `🔥🔥` Cartographer **误闭环（False Loop Closure）**如何从事前门槛、后端鲁棒核（`huber_scale`）与几何/时序一致性（卡方检验 / PCM）三层进行检测与剔除？（→ 见专题 16）
+- [ ] **48.** `🔥🔥🔥` **FAST-LIO2 中 IEKF / IESKF 相比标准 EKF 在更新步有什么本质区别**？对比 **FAST-LIO2（24D/23D）、Faster-LIO（18D）与 Lightning-LM（12D）** 状态量差异与工程取舍。（→ 见专题 17）
+- [ ] **49.** `🔥🔥` 为什么旋转矩阵不能直接做普通加法更新？写出 **$SO(3)$ 流形上的广义加（$\boxplus$）与广义减（$\boxminus$）** 定义及物理含义。（→ 见专题 17）
+- [ ] **50.** `🔥🔥` **Nav2 的核心架构**是什么？为什么引入 **Behavior Tree（行为树 `bt_navigator`）** 替代旧版硬编码状态机？（→ 见专题 18）
+- [ ] **51.** `🔥🔥` **Nav2 Local Costmap 如何实现高频低耗时更新**？（`rolling_window` 滚动窗口 + `updateBounds`/`updateCosts` 脏区增量更新 + 膨胀距离查表 → 见专题 18）
+- [ ] **52.** `🔥🔥` C++ **`std::map` 与 `std::unordered_map`** 的底层数据结构（红黑树 vs 哈希表）、时间复杂度、有序性与适用场景区别是什么？（→ 见专题 19）
+- [ ] **53.** `🔥🔥` 单例模式中 **饿汉式（Eager）与懒汉式（Lazy）** 有何优缺点？手写现代 C++11 线程安全最优解 **Meyers' Singleton**。（→ 见专题 19）
+- [ ] **54.** `🔥🔥` **高动态密集人流场景**下，2D 激光如何过滤动态移动人群防止定位飘移？（静态先验地图自由空间一致性过滤 + 帧间聚类 + 语义掩膜 + 顶视特征兜底 → 见专题 20）
+- [ ] **55.** `🔥🔥` **狭小拥挤电梯跨楼层定位**如何设计状态机防止切图瞬移与跳变？**重定位多峰歧义门控（`second ≤ 0.85 × best`）与在线复验撤回（`JumpRelock`）** 如何形成闭环？（→ 见专题 20）
