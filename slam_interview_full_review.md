@@ -7,10 +7,10 @@
 > - **第四场（录音三，约 `39:27`，11 月 25 日 20:30 场）**：**医院服务机器人公司 SLAM & Nav2 岗**，双技术面试官联动深挖——**李工（`00:00–25:25`）**逐行拷打 Cartographer 架构/三大扫描匹配器/子图大小/调参顺序/无回环重影/误闭环、FAST-LIO IEKF 与 $SO(3)$ 流形更新、Nav2 行为树与 Local Costmap 滚动窗口、C++ `map` vs `unordered_map` 与单例懒汉/饿汉；**罗工（`14:25–15:13` & `25:26–39:27`）**聚焦医院真实落地场景压测（门诊/药房高动态人群 2D 激光过滤、狭小拥挤跨楼层乘电梯防定位跳变、重定位触发与多峰校验）。
 >
 > **关联文档**：
-> - 第一份录音完整逐字听写稿：[slam_interview_transcript_75min.md](file:///home/ap/g1_work/unitree-G1/slam_interview_transcript_75min.md)
-> - 四场 58 道高频真题汇总：[slam_interview_43_questions.md](file:///home/ap/g1_work/unitree-G1/slam_interview_43_questions.md)
-> - 脱敏版技术复盘与 55 题自查清单：[slam_tech_notes.md](file:///home/ap/g1_work/unitree-G1/slam_tech_notes.md)
-> - Lightning-LM 源码实战对照手册：[slam_code_walkthrough.md](file:///home/ap/g1_work/unitree-G1/slam_code_walkthrough.md)
+> - 第一份录音完整逐字听写稿：[slam_interview_transcript_75min.md](slam_interview_transcript_75min.md)
+> - 四场 58 道高频真题汇总：[slam_interview_43_questions.md](slam_interview_43_questions.md)
+> - 脱敏版技术复盘与 55 题自查清单：[slam_tech_notes.md](slam_tech_notes.md)
+> - Lightning-LM 源码实战对照手册：[slam_code_walkthrough.md](slam_code_walkthrough.md)
 
 ---
 
@@ -147,4 +147,4 @@
   - 精度直接报实测真值：**SLAM 定位本身 `0 ~ 4.2 cm` / 航向 `≤ 0.3°`**（1 h / 483 m，27 次停稳激光核对），区别于 Nav2 到点精度 `12.9 cm / ≤ 2.8°`；
   - 源码改动直接一口气报全 4 项：**① 盲区少括号（40% 机身点）→ ② pclomp More-Thuente 线搜索 `< 0` + NaN 保护（1.9 m → ≤ 2.3 cm）→ ③ `LocGuard` 60 s/5 m 滑窗三源投票回退 + `JumpRelock` → ④ `g2p5` `16×0.05=0.8 m` 子网格扩容对齐**。
 
-> 所有技术专题的公式、标准答案与本地代码行号详见配套文档：[slam_tech_notes.md](file:///home/ap/g1_work/unitree-G1/slam_tech_notes.md) 与 [slam_code_walkthrough.md](file:///home/ap/g1_work/unitree-G1/slam_code_walkthrough.md)。
+> 所有技术专题的公式、标准答案与本地代码行号详见配套文档：[slam_tech_notes.md](slam_tech_notes.md) 与 [slam_code_walkthrough.md](slam_code_walkthrough.md)。

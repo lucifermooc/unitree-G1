@@ -167,8 +167,8 @@
 ### 1. 本地代码与工程数据核对清单
 建议结合当前工作区代码逐一核对并沉淀精确数据，消除“印象模糊”的工程盲区：
 - **核实 `g2p5` 2D 地图扩容修复细节**：回看本地 `lightning-lm` 源码中 2.5D 栅格地图扩容逻辑，明确具体触发条件、坐标原点/数组越界原因与修改前后对比。
-- **核实 NDT 与 LIO 融合切换代码**：通读 [loc_system.cc](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/system/loc_system.cc) 与 [run_loc_online.cc](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/app/run_loc_online.cc)，精确记清 NDT 步长权重、残差门限、室内/室外配置参数名与切换条件。
-- **补齐监控脚本的真实内存与阻塞检测**：检查 [ros2_cpu_stat.py](file:///home/ap/project/unitree-G1/lightning_ws/tools/field_test/ros2_cpu_stat.py)，扩展读取 `/proc/<pid>/status` 中的 `VmRSS` / `VmSize`（监控内存泄漏趋势）及节点话题心跳超时检测（Watchdog 监控线程阻塞），跑出真实曲线报告。
+- **核实 NDT 与 LIO 融合切换代码**：通读 [loc_system.cc](lightning_ws/src/lightning-lm/src/core/system/loc_system.cc) 与 [run_loc_online.cc](lightning_ws/src/lightning-lm/src/app/run_loc_online.cc)，精确记清 NDT 步长权重、残差门限、室内/室外配置参数名与切换条件。
+- **补齐监控脚本的真实内存与阻塞检测**：检查 [ros2_cpu_stat.py](lightning_ws/tools/field_test/ros2_cpu_stat.py)，扩展读取 `/proc/<pid>/status` 中的 `VmRSS` / `VmSize`（监控内存泄漏趋势）及节点话题心跳超时检测（Watchdog 监控线程阻塞），跑出真实曲线报告。
 - **实测并记录基准工程指标**：准确记录 Mid-360（10Hz）/ IMU（200Hz）实际频率、500㎡ 地图实测 PGM 与 PCD 文件大小及点云体素分辨率、定位重复精度测试数据。
 
 ### 2. 七天核心技术巩固路线
@@ -209,8 +209,8 @@
    - 对三大特性反应偏慢，解释多态时说成“写工厂类、把一个函数重写几次从不同入口进来”，把**函数重载（编译期静态多态）**和**虚函数重写（运行期动态多态）**混为一谈，漏掉核心机制 **`virtual`、`vtable`（虚函数表）、`vptr`（虚表指针）、运行时动态绑定**。
 
 #### 本轮新暴露的四大纯定位核心盲区
-- **🆕 盲区 1：FAST-LIO 残差来源完全空白**（直接回答“没看过、不知道”，而答案就在本地 [laser_mapping.cc:639-768](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L639-L768) 的 `ObsModel()`）。
-- **🆕 盲区 2：建图后端与回环校正混淆**（误称重写了 Ceres、把建图后端说成 NDT、坦承没细看回环校正，实际实现就在本地 [loop_closing.cc](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/loop_closing/loop_closing.cc#L28-L250) 的 `miao` LM 稀疏位姿图优化）。
+- **🆕 盲区 1：FAST-LIO 残差来源完全空白**（直接回答“没看过、不知道”，而答案就在本地 [laser_mapping.cc:639-768](lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L639-L768) 的 `ObsModel()`）。
+- **🆕 盲区 2：建图后端与回环校正混淆**（误称重写了 Ceres、把建图后端说成 NDT、坦承没细看回环校正，实际实现就在本地 [loop_closing.cc](lightning_ws/src/lightning-lm/src/core/loop_closing/loop_closing.cc#L28-L250) 的 `miao` LM 稀疏位姿图优化）。
 - **🆕 盲区 3：Cartographer 核心机制概念错误**（对 `Node` 与 `Submap` 关系表述模糊；误称回环检测既匹配 Submap 又“和已有 Node 全部做一次匹配”，实际只做 Node-to-Finished-Submap 分支定界匹配）。
 - **🆕 盲区 4：坐标系与重定位表述不清**（被“ENU 是经纬高吗”绕晕说成“东北天再转 ENU”；把 BEV+FFT+3D 体素精搜说成“把二维拍扁再还原成三维”；不了解工业界主流 3D 全局重定位算法 **`3D-BBS`** 以及室内外因子图无缝融合）。
 
@@ -225,11 +225,11 @@
 | **E-1** | 室外多传感器融合定位：输入/输出、流程及 IMU+Odom 配合方式 | 准确答出 IMU/Odom 预测、RTK 观测更新（进步）；但说 RTK 跳变时**“动态设计 Q 矩阵”**；仅靠 `P` 矩阵发散做置信度；称 IMU 与 Odom 为“启动前硬选 `RTK+IMU` 或 `RTK+Odom`”，且认为三者一起用“效果差不多”。 | 🔴 **关键纠偏**：① RTK 是观测，应动态调 **`R` 矩阵**（结合 Fix/Float/DOP 与新息卡方检验拒野值，单靠 `P` 发散会滞后）；② 多传感器标准做法是 **IMU 高频预测 + 轮速 Odom 作速度/运动学观测更新 + RTK 绝对位置观测更新**，而非启动前二选一硬配。 |
 | **E-2** | `ENU → map` 坐标变换 & 室内外切换方案 | 室内 2D Cartographer 走到固定锚点硬停，读预标定旋转矩阵硬切室外；被问“ENU 是经纬高吗、怎么转笛卡尔”时未纠正，反而绕晕说 **“东北天再转 ENU，公式忘了”**。 | 🔴 **概念纠偏**：经纬高是 **LLA（WGS84）**，**ENU（东北天）本身已是局部笛卡尔系**！标准链路是 `LLA → ECEF（地心地固）→ ENU（选定原点经纬高）→ Map（2D/3D 外参对齐）`；室内外无缝切换不能靠固定锚点硬停，需统一参考系下用因子图/滤波平滑融合。 |
 | **E-3** | 3D 方案：Lightning-LM 与 FAST-LIO 区别、建图后端与回环校正 | 讲清全局 NDT、3D 转 2D、Orin NX 0.6–1 核低占用；但**误称重写了 Ceres**；被问建图后端答成“ESKF + NDT”；被问**回环校正**答不出并坦承没细看。 | 🔴 **架构纠偏**：① Lightning-LM 自研后端图优化库为类 g2o 的 **`miao`**（非重写 Ceres）；② 建图前端是 `iVox + IESKF`，**后端是 `LoopClosing`（多分辨率子图 NDT 算闭环相对位姿 $T_{ij}$ + `miao` LM 位姿图全局优化 + Cauchy 鲁棒核）**，优化后更新所有关键帧位姿并重绘 `g2p5`。 |
-| **E-4** | Lightning-LM 源码具体改动梳理 | 主动列出盲区过滤、NDT 0.1 步长 + 0.2 跳变切纯 LIO、`g2p5` 扩容重影（较上次大进步）；但**未讲清盲区少括号根因**、**漏提 pclomp 线搜索修复与 `LocGuard`/`JumpRelock`**、`g2p5` 子网格记错成“8 个方格”，且顺口承认“主要是超参改动”。 | ⚠️ **核心补强**：务必按“源码级根因 → 算法修改 → 量化收益”呈现完整 4 项硬核源码改动（见 [slam_code_walkthrough.md](file:///home/ap/project/unitree-G1/slam_code_walkthrough.md) 专题 3–5），明确区分调参与底层源码修复。 |
+| **E-4** | Lightning-LM 源码具体改动梳理 | 主动列出盲区过滤、NDT 0.1 步长 + 0.2 跳变切纯 LIO、`g2p5` 扩容重影（较上次大进步）；但**未讲清盲区少括号根因**、**漏提 pclomp 线搜索修复与 `LocGuard`/`JumpRelock`**、`g2p5` 子网格记错成“8 个方格”，且顺口承认“主要是超参改动”。 | ⚠️ **核心补强**：务必按“源码级根因 → 算法修改 → 量化收益”呈现完整 4 项硬核源码改动（见 [slam_code_walkthrough.md](slam_code_walkthrough.md) 专题 3–5），明确区分调参与底层源码修复。 |
 | **E-5** | 室外 3D SLAM 如何接入 GPS / RTK 优化 | 称框架预留了接口，做法是“把 3D 定位输出再拿出来和 GPS 做一次 EKF 融合”。 | ⚠️ **架构升级**：级联松耦合 EKF 无法修正历史轨迹累计漂移；工业标准是**后端因子图融合**（如 LIO-SAM / `miao` 加入 `EdgeSE3Prior` / `GPSFactor`，按协方差自适应加权，GPS 良好时约束全局轨迹，进室内/遮挡区平滑退回 LIO）。 |
 | **E-6** | EKF 与 ESKF 异同 | 声称手推过 EKF、ESKF 只大概看过；再次错答为“EKF 没动态估计参数、ESKF 有状态误差的迭代更新”。 | 🔴 **反复踩坑**：核心区别在于 **状态参数化与线性化点**——ESKF 将状态拆为名义状态 $x$ 与切空间小量误差状态 $\delta x$，只在 $\delta x \approx 0$ 处线性化滤波并注入重置（消除姿态奇异性、线性化更准、雅可比更简），不是“有没有迭代”。 |
-| **E-7** | FAST-LIO 匹配过程中的残差来源 | 直接回答 **“没有看过，不知道”**。 | 🔴 **必考基础空白**：去畸变点经当前估计位姿转到世界系 → 在 `ikd-Tree` / `iVox` 中搜最近 5 个地图点拟合平面 $n^T p + d = 0$ → **点到拟合平面的有符号距离 $r_i = n^T (R p_i + t) + d$ 即为残差**（详见本地 [laser_mapping.cc:639-768](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L639-L768)）。 |
-| **E-8** | 3D 全局重定位（Scan Context 非关键帧失效、BEV+FFT、3D-BBS） | 坦承 Scan Context 离开历史关键帧位姿匹不上；介绍改用 BEV+FFT 时表述成 **“把二维拍扁重新还原到三维”** 导致听者误解；未听说过 `3D-BBS`。 | ❌ **表述与视野补齐**：正确表述本地 [bev_search.py](file:///home/ap/project/unitree-G1/lightning_ws/src/test/loc_global_init/loc_global_init/bev_search.py#L1-L248) 的 **“全局地图 2D BEV FFT 互相关粗搜（摆脱关键帧依赖）+ 0.1 m 3D 占据体素网格精搜 + 次优比值门控”**，并掌握 **`3D-BBS`（3D 分支定界扫描匹配）** 原理。 |
+| **E-7** | FAST-LIO 匹配过程中的残差来源 | 直接回答 **“没有看过，不知道”**。 | 🔴 **必考基础空白**：去畸变点经当前估计位姿转到世界系 → 在 `ikd-Tree` / `iVox` 中搜最近 5 个地图点拟合平面 $n^T p + d = 0$ → **点到拟合平面的有符号距离 $r_i = n^T (R p_i + t) + d$ 即为残差**（详见本地 [laser_mapping.cc:639-768](lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L639-L768)）。 |
+| **E-8** | 3D 全局重定位（Scan Context 非关键帧失效、BEV+FFT、3D-BBS） | 坦承 Scan Context 离开历史关键帧位姿匹不上；介绍改用 BEV+FFT 时表述成 **“把二维拍扁重新还原到三维”** 导致听者误解；未听说过 `3D-BBS`。 | ❌ **表述与视野补齐**：正确表述本地 [bev_search.py](lightning_ws/src/test/loc_global_init/loc_global_init/bev_search.py#L1-L248) 的 **“全局地图 2D BEV FFT 互相关粗搜（摆脱关键帧依赖）+ 0.1 m 3D 占据体素网格精搜 + 次优比值门控”**，并掌握 **`3D-BBS`（3D 分支定界扫描匹配）** 原理。 |
 | **E-9** | Cartographer：`Node` 与 `Submap` 关系 & 回环检测机制 | 含糊说 `Node` 是关键帧、经队列和忘名函数加入 `Submap`；回环检测**错答为“Node 既和 Submap 匹配，还要和已有 Node 全部做一次匹配”**。 | 🔴 **经典原理错误**：多个 `Node` 顺序插入构建 `Submap`（满帧冻结为 finished）；后端回环**只做 `Node` 与已冻结 `Submap` 的匹配（绝不做 Node-to-Node 全匹配）**，采用 **多分辨率分支定界 `FastCorrelativeScanMatcher2D` 粗搜 + `CeresScanMatcher2D` 精配准 + Ceres SPA 全局优化**。 |
 | **E-10** | C++ 三大特性与多态底层机制 | 对三大特性反应偏慢；问及多态相关机制时答“写工厂类、把一个函数重写几次从不同入口进来”，混同函数重载与虚函数。 | 🔴 **反复踩坑**：运行期动态多态的核心是 **`virtual` 虚函数、每个含虚函数的类维护一张 `vtable`、每个对象头部隐藏 `vptr` 指针、基类指针/引用在运行时查表动态派发到派生类重写函数**。 |
 
@@ -238,7 +238,7 @@
 ### 3. 六大新增核心专题标准详解（结合本地源码）
 
 #### 专题 9：FAST-LIO / Lightning-LM 点到面残差与雅可比（对照本地源码）
-完整实现位于 [laser_mapping.cc:639-768](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L639-L768) 的 `LaserMapping::ObsModel()`，共 4 步：
+完整实现位于 [laser_mapping.cc:639-768](lightning_ws/src/lightning-lm/src/core/lio/laser_mapping.cc#L639-L768) 的 `LaserMapping::ObsModel()`，共 4 步：
 1. **点云投射到世界系（L651–660）**：用当前 ESKF 状态 $s = (R, t)$ 与外参 $(R_{IL}, t_{IL})$ 将去畸变点 $p_L$ 变换到世界系 $p_W = R(R_{IL} p_L + t_{IL}) + t$。
 2. **近邻搜索与局部平面拟合（L667–676）**：在 `ivox_`（原版 FAST-LIO2 为 `ikd-Tree`）中检索 $p_W$ 最近的 `5` 个地图点，解超定线性方程拟合单位法向平面 $n^T p + d = 0$（要求所有点到拟合平面距离 `< ESTI_PLANE_THRESHOLD = 0.1 m`）。
 3. **计算点到面残差（L680–689）**：
@@ -248,7 +248,7 @@
    对平移误差 $\delta p$ 的导数为 $n_i^T$，对旋转误差 $\delta \theta$ 的导数为 $-n_i^T R [p_I]_\times = ([p_I]_\times R^T n_i)^T$（代码中 `A = point_crossmat * (Rt * norm_vec)`），组成 1×6 雅可比 `J = [n^T, A^T]`，累加 `HTH += J^T J * w`、`HTr += J^T (-r_i) * w` 送入 `ESKF::Update()`。
 
 #### 专题 10：Lightning-LM 建图后端与回环校正（纠偏“重写 Ceres”）
-完整实现位于 [loop_closing.cc:28-250](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/loop_closing/loop_closing.cc#L28-L250) 和 [slam.cc:50-76](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/system/slam.cc#L50-L76)：
+完整实现位于 [loop_closing.cc:28-250](lightning_ws/src/lightning-lm/src/core/loop_closing/loop_closing.cc#L28-L250) 和 [slam.cc:50-76](lightning_ws/src/lightning-lm/src/core/system/slam.cc#L50-L76)：
 - **优化器真相**：底层是自研轻量级图优化框架 **`miao`**（设计思想对标 **g2o**，非重写 Ceres），配置为 `LEVENBERG_MARQUARDT` + `LINEAR_SOLVER_SPARSE_EIGEN` 增量模式。
 - **回环检测与校正 3 步闭环**：
   1. **候选筛选（`DetectLoopCandidates`）**：满足帧号间隔 `closest_id_th: 50` 且水平距离 `< max_range: 20.0 m` 的历史关键帧入队。
@@ -266,7 +266,7 @@
 | 方案 | 核心原理 | 优势 | 局限 / 适用边界 |
 | :--- | :--- | :--- | :--- |
 | **3D Scan Context** | 以传感器为中心按极坐标划分 Ring × Sector，每格取最大高度生成 2D 描述子矩阵，列循环平移实现旋转不变检索。 | 检索极快，适合沿历史轨迹回环。 | **对平移极度敏感**：一旦机器人在偏离历史关键帧轨迹几米的新位置启动，极坐标投影畸变导致匹配直接失败。 |
-| **BEV FFT + 3D 体素精搜**（本地 [bev_search.py](file:///home/ap/project/unitree-G1/lightning_ws/src/test/loc_global_init/loc_global_init/bev_search.py#L1-L248)） | 去地面留 `0.3~2.0 m` 结构层 → 全图 0.2 m 俯视栅格按每 3° 做 2D FFT 互相关无初值粗搜 → Top-K 候选在 0.1 m **3D 占据体素**（含高度维）网格精搜 + `second ≤ 0.85 × best` 防对称门控。 | **彻底摆脱关键帧位置依赖**；全图只打分不做梯度下降，不被局部极值带偏；3D 精搜消除 2D 压扁高度歧义。 | 需静止叠帧并依赖 IMU 重力摆平（假设 4DoF，已知 roll/pitch）；超大规模地图 FFT 栅格内存会增大。 |
+| **BEV FFT + 3D 体素精搜**（本地 [bev_search.py](lightning_ws/src/test/loc_global_init/loc_global_init/bev_search.py#L1-L248)） | 去地面留 `0.3~2.0 m` 结构层 → 全图 0.2 m 俯视栅格按每 3° 做 2D FFT 互相关无初值粗搜 → Top-K 候选在 0.1 m **3D 占据体素**（含高度维）网格精搜 + `second ≤ 0.85 × best` 防对称门控。 | **彻底摆脱关键帧位置依赖**；全图只打分不做梯度下降，不被局部极值带偏；3D 精搜消除 2D 压扁高度歧义。 | 需静止叠帧并依赖 IMU 重力摆平（假设 4DoF，已知 roll/pitch）；超大规模地图 FFT 栅格内存会增大。 |
 | **3D-BBS**（3D Branch-and-Bound Scan Matching） | 将 Cartographer 经典的 2D 分支定界扩展到 3D：离线构建多分辨率 3D 占据体素金字塔，在线按 4DoF（x, y, z, yaw）从粗到细用优先队列搜索，每层计算当前子空间**得分上界**，上界低于当前最优解即剪枝。 | **理论保证找到全局最优解**；无需关键帧数据库；直接利用 3D 几何结构抗高度歧义；开源工程成熟（`3d_bbs` / GPU 加速版毫秒级）。 | 搜索空间增大时（尤其 6DoF 或超大场景）CPU 版耗时随分辨率与搜索范围快速上升，需合理裁剪高度与俯仰范围。 |
 
 #### 专题 13：Cartographer 核心机制（Node、Submap 与回环检测）
@@ -288,10 +288,10 @@
   - **底层实现**：含虚函数的类在编译期生成一张全局只读的 **虚函数表 `vtable`**（存放各虚函数真实入口地址）；该类的每个对象实例内存起始处隐式插入一个 **虚表指针 `vptr`** 指向所属真实类的 `vtable`；运行时通过 `obj->vptr[slot]()` 间接查表实现动态绑定。
 - **如何准确呈现源码级工作（避免被归类为“仅调超参”）**：
   - 按 **“算法/代码根因 → 修改文件与逻辑 → 实测前后指标”** 讲清 4 项硬核源码改造：
-    1. **点云预处理盲区 Bug 修复**（[pointcloud_preprocess.cc:70-80](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/lio/pointcloud_preprocess.cc#L70-L80)）：补齐 `||` 与 `&&` 优先级括号 + 修正相邻点去重基准，剔除每帧 40% 机身回波，消除 LIO 4% 里程缩水；
-    2. **NDT 优化器 More-Thuente 线搜索修复**（[ndt_omp_impl.hpp:862-866](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/localization/lidar_loc/pclomp/ndt_omp_impl.hpp#L862-L866)）：修回 `< 0` 收敛判断 + 补 `a_t == a_l` NaN 除零保护 + 补 `setTransformationEpsilon(0.01)`，配合盲区修复将走廊拉偏从 `1.9 m` 压至 `≤ 2.3 cm`（实机 1 h / 483 m `0~4.2 cm`）；
-    3. **三源一致性守护与自动解套状态机**（[loc_guard.cc](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/localization/lidar_loc/loc_guard.cc#L52-L300)）：60 s / 5 m 滑窗对比 `out_rel` vs `lo_rel` + `/odom` 投票冻结回退 + `JumpRelock` 防跳变锁死与复验撤回；
-    4. **`g2p5` 2.5D 子网格扩容对齐修复**（[g2p5_map.cc:54-105](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/core/g2p5/g2p5_map.cc#L54-L105)）：修复 `16 × 0.05 = 0.8 m` 子网格整块搬移与 `0.05 m` 原点对齐不匹配导致的 0.4 m 错位重影，并补齐 gtest 单元测试。
+    1. **点云预处理盲区 Bug 修复**（[pointcloud_preprocess.cc:70-80](lightning_ws/src/lightning-lm/src/core/lio/pointcloud_preprocess.cc#L70-L80)）：补齐 `||` 与 `&&` 优先级括号 + 修正相邻点去重基准，剔除每帧 40% 机身回波，消除 LIO 4% 里程缩水；
+    2. **NDT 优化器 More-Thuente 线搜索修复**（[ndt_omp_impl.hpp:862-866](lightning_ws/src/lightning-lm/src/core/localization/lidar_loc/pclomp/ndt_omp_impl.hpp#L862-L866)）：修回 `< 0` 收敛判断 + 补 `a_t == a_l` NaN 除零保护 + 补 `setTransformationEpsilon(0.01)`，配合盲区修复将走廊拉偏从 `1.9 m` 压至 `≤ 2.3 cm`（实机 1 h / 483 m `0~4.2 cm`）；
+    3. **三源一致性守护与自动解套状态机**（[loc_guard.cc](lightning_ws/src/lightning-lm/src/core/localization/lidar_loc/loc_guard.cc#L52-L300)）：60 s / 5 m 滑窗对比 `out_rel` vs `lo_rel` + `/odom` 投票冻结回退 + `JumpRelock` 防跳变锁死与复验撤回；
+    4. **`g2p5` 2.5D 子网格扩容对齐修复**（[g2p5_map.cc:54-105](lightning_ws/src/lightning-lm/src/core/g2p5/g2p5_map.cc#L54-L105)）：修复 `16 × 0.05 = 0.8 m` 子网格整块搬移与 `0.05 m` 原点对齐不匹配导致的 0.4 m 错位重影，并补齐 gtest 单元测试。
 
 
 ---
@@ -308,7 +308,7 @@
    - 把单子图包含扫描帧数 **`num_range_data`**（如 40–90）与纯定位模式下保留的最新子图数量 **`max_submaps_to_keep`**（如 3–6）混为一谈。
 2. **🔴 复发 2：EKF / ESKF / IEKF 与状态量维度再次失守**
    - 再次未能区分 **ESKF（名义状态 + 切空间小量误差状态线性化）** 与 **IEKF/IESKF（观测更新步内迭代高斯-牛顿重线性化）**。
-   - 状态量维度表述混杂：未区分 **FAST-LIO2 原版 24 维（$S^2$ 重力 23 维）**、**Faster-LIO 无外参 18 维** 与 **当前工程 Lightning-LM `NavState` 裁剪版 12 维**（经核对本地 [nav_state.h](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/common/nav_state.h#L21-L28)，确为 `pos, rot, vel, bg` 共 12 维，保留了陀螺零偏 `bg`，删去了加计零偏 `ba`、在线重力 `g` 与外参 `R_IL/t_IL`）。
+   - 状态量维度表述混杂：未区分 **FAST-LIO2 原版 24 维（$S^2$ 重力 23 维）**、**Faster-LIO 无外参 18 维** 与 **当前工程 Lightning-LM `NavState` 裁剪版 12 维**（经核对本地 [nav_state.h](lightning_ws/src/lightning-lm/src/common/nav_state.h#L21-L28)，确为 `pos, rot, vel, bg` 共 12 维，保留了陀螺零偏 `bg`，删去了加计零偏 `ba`、在线重力 `g` 与外参 `R_IL/t_IL`）。
    - 无法完整写出 $SO(3)$ 流形上的广义加（$\boxplus$）与广义减（$\boxminus$）更新式。
 3. **🔴 复发 3：IMU 姿态外推与点云去畸变因果顺序再次颠倒**
    - 再次先说“激光去畸变”，中途才补回“IMU 姿态外推”；铁律永远是 **先用高频 IMU 积分外推扫描周期内任意时刻的位姿轨迹，再把各激光点反向投影（去畸变）到统一时间戳**。
@@ -391,7 +391,7 @@
      $$x = \big[\underbrace{R}_{3\text{ (SO3)}},\ \underbrace{p}_{3},\ \underbrace{v}_{3},\ \underbrace{b_g}_{3},\ \underbrace{b_a}_{3},\ \underbrace{g}_{3\text{ (或 }2\text{)}},\ \underbrace{R_{IL}}_{3},\ \underbrace{t_{IL}}_{3}\big]$$
    - **Faster-LIO 无在线外参标定版（18 维）**：
      $$x = \big[\underbrace{R}_{3},\ \underbrace{p}_{3},\ \underbrace{v}_{3},\ \underbrace{b_g}_{3},\ \underbrace{b_a}_{3},\ \underbrace{g}_{3}\big]$$
-   - **本地 Lightning-LM 工程裁剪版（12 维，源码实证见 [nav_state.h:21-28](file:///home/ap/project/unitree-G1/lightning_ws/src/lightning-lm/src/common/nav_state.h#L21-L28)）**：
+   - **本地 Lightning-LM 工程裁剪版（12 维，源码实证见 [nav_state.h:21-28](lightning_ws/src/lightning-lm/src/common/nav_state.h#L21-L28)）**：
      $$x = \big[\underbrace{p}_{3},\ \underbrace{R}_{3\text{ (SO3)}},\ \underbrace{v}_{3},\ \underbrace{b_g}_{3}\big]$$
      - 保留了最关键的陀螺零偏 $b_g$，删去在线外参（6 维）、加计零偏 $b_a$（3 维，避免低速平面激励不足时与倾角耦合发散）与在线重力 $g$（3 维，初始化固定为 `(0, 0, -9.81)`）；适合室内低速平面载体，但在高速高动态/大坡度室外场景下标准 FAST-LIO2 仍需保留 $b_a$ 与 $g$ 在线估计。
 3. **$SO(3)$ 流形上的广义加（$\boxplus$）与广义减（$\boxminus$）**：
@@ -477,7 +477,7 @@
 
 ### 模块 1：3D / 2D SLAM 核心架构与算法原理（7 题）
 - [ ] **01.** `🔥🔥` 3D SLAM 方案选型中，Lightning-LM 与 FAST-LIO / FAST-LIO2 的核心区别在哪里？（→ 见专题 10）
-- [ ] **02.** `🔥🔥` 在开源 3D SLAM 框架（Lightning-LM）上做过哪些**源码级改进**而非单纯超参调整？请按“根因 → 改动 → 量化结果”拆解。（→ 见专题 14 & [slam_code_walkthrough.md](file:///home/ap/project/unitree-G1/slam_code_walkthrough.md)）
+- [ ] **02.** `🔥🔥` 在开源 3D SLAM 框架（Lightning-LM）上做过哪些**源码级改进**而非单纯超参调整？请按“根因 → 改动 → 量化结果”拆解。（→ 见专题 14 & [slam_code_walkthrough.md](slam_code_walkthrough.md)）
 - [ ] **03.** `🔥` 3D LiDAR-Inertial SLAM 建图的完整 Pipeline 有哪些步骤？IMU 预测与点云去畸变先后顺序是什么？（→ 见专题 1）
 - [ ] **04.** `🔥` 3D 建图前端用 ESKF，**后端优化器与回环检测、回环校正**分别是如何实现的？（→ 见专题 10）
 - [ ] **05.** `🔥` FAST-LIO / Lightning-LM 匹配过程中，**激光观测残差（Residual）与测量雅可比**是如何构造的？（→ 见专题 9）
